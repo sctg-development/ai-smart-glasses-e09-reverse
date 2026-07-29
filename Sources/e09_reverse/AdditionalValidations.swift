@@ -438,7 +438,7 @@ extension BleProbe {
     }
 
     /// Checks whether `tool` is available on PATH via `/usr/bin/env which`.
-    private func isToolOnPath(_ tool: String) -> Bool {
+    func isToolOnPath(_ tool: String) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = ["which", tool]
@@ -457,7 +457,7 @@ extension BleProbe {
     /// rate, with an 8s watchdog (RTSP probing can hang indefinitely against an unreachable or
     /// non-streaming host, e.g. if the tester hasn't actually joined the WiFi network yet).
     /// Returns ffprobe's stdout on success, nil on failure/timeout.
-    private func runFfprobeOnRtspURL(_ url: String, timeout: TimeInterval = 8.0) -> String? {
+    func runFfprobeOnRtspURL(_ url: String, timeout: TimeInterval = 8.0) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = [

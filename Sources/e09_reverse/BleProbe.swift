@@ -168,6 +168,7 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         ("probeOpenWifiMediaImport", "Open WiFi media import", "Trigger OPEN_WIFI (0x39) and decode SSID from APP_RECEIVE_WIFI_INFO"),
         ("probeStartLivePreview", "Live preview (RTSP over WiFi)", "Trigger APP_LIVE (0x67), then join the WiFi manually and confirm the RTSP stream with ffprobe if available"),
         ("probeWifiMediaListDownloadAndClear", "WiFi media list/download/clear", "DESTRUCTIVE (asks for confirmation): list, download, then instruct the glasses to delete their media over WiFi"),
+        ("probeWifiP2PMode", "WiFi P2P (Wi-Fi Direct) mode", "Untested transport variant: OPEN_WIFI(P2P), auto-join guess, RTSP live-preview check at 192.168.49.207"),
         ("validateActionSyncPassiveListen", "Action sync passive listen", "Listen for spontaneous ACTION_SYNC (0x45) notifications"),
         ("validateTakePhotoSizeConsistency", "Photo size consistency", "Verify PHOTO_START size delta is constant across captures"),
 
@@ -1462,6 +1463,7 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 case "probeOpenWifiMediaImport": result = self.probeOpenWifiMediaImport()
                 case "probeStartLivePreview": result = self.probeStartLivePreview()
                 case "probeWifiMediaListDownloadAndClear": result = self.probeWifiMediaListDownloadAndClear()
+                case "probeWifiP2PMode": result = self.probeWifiP2PMode()
                 case "validateActionSyncPassiveListen": result = await self.validateActionSyncPassiveListen()
                 case "validateTakePhotoSizeConsistency": result = self.validateTakePhotoSizeConsistency()
                 case "validateHiLumaDemo": result = await self.validateHiLumaDemo()
