@@ -152,6 +152,7 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         ("validateBattery", "Battery", "Test battery level retrieval"),
         ("validateStorageCapacity", "Storage capacity", "Test storage capacity retrieval"),
         ("validateDeviceInfo", "Device info", "Test firmware version retrieval"),
+        ("validateOtaCheckInfo", "OTA check info (code + version)", "Retrieve the BT version + project/customer code the real app sends to its cloud OTA check-for-update API — see app/tools/firmware_downloader"),
         ("validateSupportFunction", "Support function bitmask", "Test hardware capability bitmask"),
         
         // --- Photo tests ---
@@ -1458,6 +1459,7 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 case "validateBattery": result = self.validateBattery()
                 case "validateStorageCapacity": result = self.validateStorageCapacity()
                 case "validateDeviceInfo": result = self.validateDeviceInfo()
+                case "validateOtaCheckInfo": result = self.validateOtaCheckInfo()
                 case "validateSupportFunction": result = self.validateSupportFunction()
                 case "validateTakePhoto": result = self.validateTakePhoto()
                 case "validateVoiceCommand": result = self.validateVoiceCommand()

@@ -40,6 +40,7 @@ public let CMD_VOICE_COMMAND: UInt8 = 0x06
 public let CMD_RECORD_AUDIO: UInt8 = 0x34
 public let CMD_TAKE_PHOTO: UInt8 = 0x22
 public let CMD_GET_DEVICE_INFO: UInt8 = 0x55
+public let CMD_CUSTOMER_PID_VID: UInt8 = 0x64
 public let CMD_GET_SUPPORT_FUNCTION: UInt8 = 0x95
 public let CMD_GET_VOICE_ASSISTANT_STATUS: UInt8 = 0x71
 public let CMD_APP_RECEIVE_VOICE_DATA: UInt8 = 0x46

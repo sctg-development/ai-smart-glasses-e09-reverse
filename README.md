@@ -338,6 +338,7 @@ part is what gets printed/logged, not a strict pass/fail.
 | `validateStorageCapacity` | Reads the glasses' reported internal storage capacity via `GET_CAPACITY`. |
 | `validateDeviceInfo` | Reads BT/ISP/device firmware version strings via `GET_DEVICE_INFO`. |
 | `validateSupportFunction` | Reads and decodes the 32-bit hardware capability bitmask via `GET_SUPPORT_FUNCTION` — bits reported include AI wake-word support, offline/local voice recognition, quick-volume, wear detection, image stabilization, screen orientation, and an independent factory-reset button, among others. Useful for quickly telling apart hardware/firmware variants. |
+| `validateOtaCheckInfo` | Reads the BT firmware version (`GET_DEVICE_INFO`) and the project+customer code (`CUSTOMER_PID_VID`, 0x64) — the exact two values the real app sends as `deviceVersion`/`code` to its cloud OTA check-for-update API — and prints a ready-to-copy `../firmware_downloader` command line. |
 
 ### Photo capture
 
