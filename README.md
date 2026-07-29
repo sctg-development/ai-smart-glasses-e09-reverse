@@ -110,6 +110,45 @@ Or run directly through SwiftPM without a separate build step:
 swift run e09_reverse --help
 ```
 
+### Wi-Fi tests: building the `.app` bundle
+
+`probeOpenWifiMediaImport`, `probeStartLivePreview`, and `probeWifiMediaListDownloadAndClear` join
+the glasses' temporary Wi-Fi access point automatically via CoreWLAN (`WifiAutoJoiner.swift`).
+macOS gates all Wi-Fi scan/association APIs behind Location Services authorization (since 10.15) —
+and critically, **a bare executable has no bundle identity for TCC to prompt against or remember a
+grant for**, so running `.build/debug/e09_reverse` (or `swift run`) directly means those three
+tests can never get authorized, no matter what you enable in System Settings.
+
+To make Wi-Fi auto-join actually work, wrap the build in a minimal `.app` bundle first:
+
+```bash
+Scripts/make-app-bundle.sh          # debug build (default)
+Scripts/make-app-bundle.sh release  # or a release build
+
+# Run the binary DIRECTLY from inside the bundle — NOT via `open`, which would detach
+# stdin/stdout and break every interactive test:
+./BleProbe.app/Contents/MacOS/BleProbe --validate
+```
+
+The first Wi-Fi-dependent test run will trigger a real Location Services permission dialog (look
+for it — it won't appear if you're still running the bare binary). Accept it, then re-run. You can
+verify it took effect in System Settings > Privacy & Security > Location Services — "BleProbe"
+should now be listed there. Every other test (BLE-only) works exactly the same whether you run the
+bare binary or the bundled one; the bundle is only needed for the three Wi-Fi tests above.
+
+If you ever need to reset the granted permission (e.g. to re-test the prompt itself) — note that
+`tccutil reset Location <bundle-id>` fails outright ("Failed to reset...") if there's no row for
+that exact service, whereas `All` resets everything for the bundle ID and tolerates that:
+
+```bash
+tccutil reset All com.sctg-development.ble-probe
+```
+
+If Location Services lists "BleProbe" but the toggle bounces back to OFF the instant you turn it
+on: quit any running `BleProbe` process, run the `tccutil reset All` command above, then retry
+**without rebuilding in between** (`Scripts/make-app-bundle.sh` re-signs on every run, and a new
+signature invalidates whatever grant you were testing).
+
 ---
 
 ## Command-Line Usage
@@ -327,11 +366,21 @@ part is what gets printed/logged, not a strict pass/fail.
 | `probeCancelAiVoiceDuringStream` | Same idea, but with `APP_CANCEL_AI_VOICE` — nominally meant to cancel the assistant's spoken reply rather than the user's own speech capture, so it may have no observable effect on the incoming microphone stream. |
 | `validateActionSyncPassiveListen` | Sends nothing; passively listens for spontaneous `ACTION_SYNC` pushes for a fixed window while you perform a sequence of suggested physical actions (tap, nod, shake, volume buttons, wear/remove), decoding and printing which state-flags each action produced. |
 
-### Wi-Fi bulk media import
+### Wi-Fi bulk media import & live preview
+
+Both tests below trigger the glasses to open a temporary Wi-Fi access point (SSID delivered over
+BLE, password always the hardcoded `12345678`), then automatically **join it for you** via
+`WifiAutoJoiner` (a thin wrapper around macOS's own `networksetup` command-line tool — the same
+one System Settings' Wi-Fi pane uses). This means neither test requires manually opening System
+Settings — if auto-join fails for any reason (e.g. "Require an administrator password to access
+system-wide preferences" is enabled in Security settings, see `networksetup -help`), each test
+prints the reason and falls back to manual join instructions instead of failing outright.
 
 | Test | What it demonstrates |
 |------|----------------------|
-| `probeOpenWifiMediaImport` | Sends `OPEN_WIFI` and decodes the SSID returned via `APP_RECEIVE_WIFI_INFO`. This is a **separate** mechanism from the live BLE audio/photo transfer above — it's how the glasses expose their full-resolution photo/video/audio-memo storage for bulk import over a temporary Wi-Fi access point, rather than the lower-resolution live preview available over BLE. This test only performs the BLE handshake; actually joining the announced network and browsing its file listing is a manual follow-up step. |
+| `probeOpenWifiMediaImport` | Sends `OPEN_WIFI`, decodes the SSID from `APP_RECEIVE_WIFI_INFO`, joins the network automatically, then fetches `http://192.168.169.1/app/getfilelist` and prints the response — a full round-trip, not just the BLE handshake. This is a **separate** mechanism from the live BLE audio/photo transfer above — it's how the glasses expose their full-resolution photo/video/audio-memo storage for bulk import, rather than the lower-resolution live preview available over BLE. |
+| `probeStartLivePreview` | Sends `APP_LIVE` (AP mode), decodes the SSID the same way, joins automatically, then — if `ffprobe` is installed (`brew install ffmpeg`) — probes `rtsp://192.168.169.1/h264` and prints the detected codec/resolution, confirming the glasses run their own small RTSP server once the Wi-Fi session is up. No further BLE exchange is involved once the network is joined. See REVERSE_ENGINEERING doc §9.6. |
+| `probeWifiMediaListDownloadAndClear` | ⚠️ **Destructive.** Joins automatically like the tests above, fetches and parses `http://192.168.169.1/app/getfilelist` (the same XML `<File>` format `FileListParser` expects), lists every file, then — **only after you type `YES` to confirm** — downloads every file to a local `wifi_media_<timestamp>/` directory. If, and only if, every single download succeeds, it sends the exact BLE signal (`fileDownloadFinish`, commandId `0x44`) the real app sends after a fully successful import, which tells the glasses to **delete that media from their own storage**. A partial or failed download instead sends the same non-destructive signal the real app sends in that case — nothing is ever deleted unless everything was safely saved first. |
 
 ### "Hi Luma" AI demo (requires Mistral AI)
 

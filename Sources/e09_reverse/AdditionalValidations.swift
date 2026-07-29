@@ -286,9 +286,49 @@ extension BleProbe {
         let ssid = String(bytes: payloadBytes, encoding: .utf8) ?? "(undecodable: \(payloadBytes))"
 
         print("[probeOpenWifiMediaImport] ✅ Glasses opened a WiFi access point, SSID: \"\(ssid)\"")
-        print("[probeOpenWifiMediaImport] Manual next step: join this network (password \"12345678\"), " +
-              "then GET http://192.168.169.1/app/getfilelist to list importable media")
+        print("[probeOpenWifiMediaImport] Attempting to join automatically via coreWLAN...")
+        let timestampForWifiJoin = Date()
+        let joinResult = WifiAutoJoiner.join(ssid: ssid, password: "12345678")
+        guard joinResult.success else {
+            print("[probeOpenWifiMediaImport] ⚠️ Auto-join failed (\(joinResult.message))")
+            print("[probeOpenWifiMediaImport] Manual next step: join this network (password \"12345678\"), " +
+                  "then GET http://192.168.169.1/app/getfilelist to list importable media")
+            return true
+        }
+        let elapsed = Date().timeIntervalSince(timestampForWifiJoin)
+        print("[probeOpenWifiMediaImport] ✅ Auto-join succeeded: \(joinResult.message) (took \(String(format: "%.1f", elapsed))s)")
+
+        let fileListURL = "http://192.168.169.1/app/getfilelist"
+        print("[probeOpenWifiMediaImport] Fetching \(fileListURL)...")
+        if let body = fetchURL(fileListURL), !body.isEmpty {
+            let preview = body.count > 500 ? String(body.prefix(500)) + "... (truncated)" : body
+            print("[probeOpenWifiMediaImport] ✅ File list response:\n\(preview)")
+        } else {
+            print("[probeOpenWifiMediaImport] ❌ Could not fetch the file list " +
+                  "(still associating? try manually: curl \(fileListURL))")
+        }
         return true
+    }
+
+    /// Fetches `url` via `curl`, with a short timeout — used for the best-effort automatic
+    /// file-list round-trip once WifiAutoJoiner has joined the glasses' access point. Not
+    /// `private`: also used by probeWifiMediaListDownloadAndClear (WifiMediaManager.swift).
+    func fetchURL(_ url: String, timeout: TimeInterval = 5.0) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        process.arguments = ["-s", "--max-time", String(Int(timeout)), url]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        return String(data: data, encoding: .utf8)
     }
 }
 
@@ -348,18 +388,24 @@ extension BleProbe {
         let rtspURL = "rtsp://192.168.169.1/h264"
 
         print("[probeStartLivePreview] ✅ Glasses opened a WiFi access point, SSID: \"\(ssid)\"")
-        print("""
+        print("[probeStartLivePreview] Attempting to join automatically via networksetup...")
+        let joinResult = WifiAutoJoiner.join(ssid: ssid, password: "12345678")
+        if joinResult.success {
+            print("[probeStartLivePreview] ✅ Auto-join succeeded: \(joinResult.message)")
+        } else {
+            print("[probeStartLivePreview] ⚠️ Auto-join failed (\(joinResult.message)) — falling back to manual join")
+            print("""
 
-        [probeStartLivePreview] MANUAL STEP REQUIRED — this CLI cannot join WiFi networks itself:
-          1. Open System Settings > Wi-Fi on this Mac (see also the README's "Joining the glasses'
-             Wi-Fi" section for background on why this can't be automated).
-          2. Join "\(ssid)" using password "12345678".
-          3. macOS will likely warn "No Internet Connection" — that's expected, stay connected anyway
-             (don't let macOS auto-switch back to your regular Wi-Fi).
-          4. Come back here and press enter once connected.
-        """)
-        print("[probeStartLivePreview] Press enter once joined to \"\(ssid)\"...")
-        _ = readLine()
+            [probeStartLivePreview] MANUAL STEP REQUIRED:
+              1. Open System Settings > Wi-Fi on this Mac.
+              2. Join "\(ssid)" using password "12345678".
+              3. macOS will likely warn "No Internet Connection" — that's expected, stay connected
+                 anyway (don't let macOS auto-switch back to your regular Wi-Fi).
+              4. Come back here and press enter once connected.
+            """)
+            print("[probeStartLivePreview] Press enter once joined to \"\(ssid)\"...")
+            _ = readLine()
+        }
 
         var streamConfirmed: Bool
         if isToolOnPath("ffprobe") {

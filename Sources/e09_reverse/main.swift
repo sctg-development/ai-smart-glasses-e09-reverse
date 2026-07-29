@@ -22,6 +22,7 @@
  * SOFTWARE.
  */
 
+import AppKit
 import Foundation
 
 // MARK: - Application Entry Point
@@ -44,11 +45,21 @@ case .validate, .diagnostic:
 }
 
 // Create an instance of BleProbe and start the BLE discovery process
-// The RunLoop.main.run() keeps the application running to handle asynchronous BLE events
 let probe = BleProbe(
     specificTestNames: cli.specificTestNames,
     outputMode: cli.outputMode,
     targetName: cli.targetName
 )
 probe.start()
-RunLoop.main.run()
+
+// Bootstrap a real (if invisible) NSApplication instead of a bare RunLoop.main.run(): macOS's
+// system permission dialogs (Location Services for CoreWLAN's Wi-Fi scan/join, see
+// WifiAutoJoiner.swift/LocationAuthorizer.swift) are genuine windows that require a live
+// connection to the window server to render at all — a Foundation-only process pumping
+// RunLoop.main never establishes that connection, which manifests as the permission toggle in
+// System Settings silently bouncing back to OFF with no dialog ever appearing, even when
+// properly code-signed with the right entitlements/Info.plist keys (all necessary, but not
+// sufficient, without this). .accessory keeps it dockless/menu-bar-less, matching Info.plist's
+// LSUIElement=true — this remains a background CLI tool, never a foreground GUI app.
+NSApplication.shared.setActivationPolicy(.accessory)
+NSApplication.shared.run()

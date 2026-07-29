@@ -91,10 +91,17 @@ public let CMD_APP_LIVE: UInt8 = 0x67
 public let PARAM_LIVE_TYPE_AP: UInt8 = 0x30
 public let PARAM_LIVE_TYPE_P2P: UInt8 = 0x31
 
-// WiFi session cleanup (sent by the real app when leaving a WiFi-import/live screen)
+// WiFi session cleanup (sent by the real app when leaving a WiFi-import/live screen). Per
+// iec.java:stopP2pWifiConnect() in the decompiled app, value2 alongside WIFI_FILE_DOWNLOAD_FINISH
+// is what actually tells the glasses whether to DELETE the just-imported media from their own
+// storage: CLEAR_THUMBNAIL (0) clears/deletes (sent only when every listed file downloaded
+// successfully), NOT_CLEAR (1) leaves it untouched (sent when nothing downloaded). A partial
+// success instead sends FINISH_NUN (49) as value1 with the actual downloaded count as value2.
 public let CMD_FILE_DOWNLOAD_FINISH: UInt8 = 0x44
 public let PARAM_WIFI_FILE_DOWNLOAD_FINISH: UInt8 = 0x30
+public let PARAM_WIFI_FILE_DOWNLOAD_FINISH_NUN: UInt8 = 0x31
 public let PARAM_WIFI_FILE_DOWNLOAD_NOT_CLEAR: UInt8 = 0x01
+public let PARAM_WIFI_FILE_DOWNLOAD_CLEAR_THUMBNAIL: UInt8 = 0x00
 
 // Scan duration
 public let scanDuration: TimeInterval = 20

@@ -2,6 +2,7 @@
 *.jpg
 *.ogg
 ble_probe*
+BleProbe.app/
 # Xcode
 xcuserdata/
 *.xcworkspace

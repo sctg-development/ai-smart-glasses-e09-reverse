@@ -167,6 +167,7 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         ("probeCancelAiVoiceDuringStream", "Cancel: AI voice during stream", "Send APP_CANCEL_AI_VOICE (0x51) mid-stream"),
         ("probeOpenWifiMediaImport", "Open WiFi media import", "Trigger OPEN_WIFI (0x39) and decode SSID from APP_RECEIVE_WIFI_INFO"),
         ("probeStartLivePreview", "Live preview (RTSP over WiFi)", "Trigger APP_LIVE (0x67), then join the WiFi manually and confirm the RTSP stream with ffprobe if available"),
+        ("probeWifiMediaListDownloadAndClear", "WiFi media list/download/clear", "DESTRUCTIVE (asks for confirmation): list, download, then instruct the glasses to delete their media over WiFi"),
         ("validateActionSyncPassiveListen", "Action sync passive listen", "Listen for spontaneous ACTION_SYNC (0x45) notifications"),
         ("validateTakePhotoSizeConsistency", "Photo size consistency", "Verify PHOTO_START size delta is constant across captures"),
 
@@ -1460,6 +1461,7 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 case "probeCancelAiVoiceDuringStream": result = await self.probeCancelAiVoiceDuringStream()
                 case "probeOpenWifiMediaImport": result = self.probeOpenWifiMediaImport()
                 case "probeStartLivePreview": result = self.probeStartLivePreview()
+                case "probeWifiMediaListDownloadAndClear": result = self.probeWifiMediaListDownloadAndClear()
                 case "validateActionSyncPassiveListen": result = await self.validateActionSyncPassiveListen()
                 case "validateTakePhotoSizeConsistency": result = self.validateTakePhotoSizeConsistency()
                 case "validateHiLumaDemo": result = await self.validateHiLumaDemo()
