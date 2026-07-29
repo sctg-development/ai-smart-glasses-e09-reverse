@@ -383,6 +383,20 @@ prints the reason and falls back to manual join instructions instead of failing 
 | `probeWifiMediaListDownloadAndClear` | ⚠️ **Destructive.** Joins automatically like the tests above, fetches and parses `http://192.168.169.1/app/getfilelist` (JSON on this hardware, with a fallback XML `<File>` parser for the format found in the decompiled app), lists every file, then — **only after you type `YES` to confirm** — downloads every file to a local `wifi_media_<timestamp>/` directory. If, and only if, every single download succeeds, it sends the exact BLE signal (`fileDownloadFinish`, commandId `0x44`) the real app sends after a fully successful import, which tells the glasses to **delete that media from their own storage**. A partial or failed download instead sends the same non-destructive signal the real app sends in that case — nothing is ever deleted unless everything was safely saved first. |
 | `probeWifiP2PMode` | Untested transport variant (REVERSE_ENGINEERING doc §9.7): sends `OPEN_WIFI` requesting **P2P** mode instead of AP, then attempts to join via CoreWLAN. Source analysis found the real Android app never actually uses a password for P2P — it pairs via Wi-Fi Direct peer discovery + WPS Push-Button, which negotiates the group's real WPA2 key automatically without exposing it. Since macOS has no WPS-PBC client support, this probe's join attempt reuses the AP mode's "12345678" as an unconfirmed guess — a join failure here may just confirm that guess is wrong, not a bug. On successful join, checks the P2P RTSP live-preview endpoint (`rtsp://192.168.49.207/xxx.mov`) and best-effort tries the AP-mode file-list path on the P2P host (unconfirmed whether it even exists there). |
 
+### Gesture-to-action mapping
+
+REVERSE_ENGINEERING doc §14.4 found that 6 commandIds the main command table classifies as
+notification-only (`GESTURE_SWIPE_FRONT`/`BACK`, `GESTURE_CLICK`/`DOUBLE_CLICK`/`TRIPLE_CLICK`,
+`GESTURE_RECOVER`) are actually bidirectional — the real app both reads back and writes the action
+(one of 5 values: volume up/down, pause/play/answer/hangup, previous/next track) assigned to each
+physical gesture, via a settings screen (`EyevueDeviceGestureActivity`).
+
+| Test | What it demonstrates |
+|------|----------------------|
+| `validateGestureConfigReadback` | Sends `APP_GET_DEVICE_STATUS` (0x48) and collects whichever of the 5 gesture commandIds the glasses push back, decoding and printing the currently-assigned action for each. Non-mutating. |
+| `validateGestureSetAndRestore` | Toggle + restore round-trip on the double-click gesture, mirroring `validateSetVoiceAssistantStatus`'s pattern: reads the current assignment, writes a different one, confirms via read-back, then restores the original and confirms that too. Since this is a **persistent** device setting, the test always leaves the device exactly as it found it. |
+| `validateGesturePassivePhysicalListen` | Sends **nothing** over BLE. Arms the same gesture-capture logic and asks you to physically perform each gesture (swipe forward/backward, single/double/triple tap) on the glasses' touch surface, to determine empirically whether a genuine physical gesture also produces a live notification — as opposed to these commandIds only ever appearing as a config read-back/write-confirm, which is all the other two tests above can observe. |
+
 ### "Hi Luma" AI demo (requires Mistral AI)
 
 | Test | What it demonstrates |

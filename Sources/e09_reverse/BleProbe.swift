@@ -99,6 +99,10 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     var isCapturingActionSync = false
     var actionSyncFramesSeen: [[UInt8]] = []
 
+    // Gesture-mapping passive-listen state (see GestureProbe.swift)
+    var isCapturingGestures = false
+    var gestureFramesSeen: [(commandId: UInt8, payload: [UInt8])] = []
+
     // Set by finishAudioCapture() when MISTRAL_API_KEY/MISTRAL_LANGUAGE are configured and
     // transcription succeeds — read back by validateHiLumaDemo() after an adaptive capture.
     // Reset to nil at the top of every finishAudioCapture() call so a stale transcript from a
@@ -169,6 +173,11 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         ("probeStartLivePreview", "Live preview (RTSP over WiFi)", "Trigger APP_LIVE (0x67), then join the WiFi manually and confirm the RTSP stream with ffprobe if available"),
         ("probeWifiMediaListDownloadAndClear", "WiFi media list/download/clear", "DESTRUCTIVE (asks for confirmation): list, download, then instruct the glasses to delete their media over WiFi"),
         ("probeWifiP2PMode", "WiFi P2P (Wi-Fi Direct) mode", "Untested transport variant: OPEN_WIFI(P2P), auto-join guess, RTSP live-preview check at 192.168.49.207"),
+
+        // --- Gesture-to-action mapping tests (see VALIDATION_PLAN.md / doc §14.4) ---
+        ("validateGestureConfigReadback", "Gesture config read-back", "Read current action assigned to each of the 5 gestures via APP_GET_DEVICE_STATUS"),
+        ("validateGestureSetAndRestore", "Gesture set + restore", "Toggle + restore the double-click gesture's assigned action round-trip"),
+        ("validateGesturePassivePhysicalListen", "Gesture passive physical listen", "Sends nothing; physically perform each gesture on the glasses to see if it produces a live notification"),
         ("validateActionSyncPassiveListen", "Action sync passive listen", "Listen for spontaneous ACTION_SYNC (0x45) notifications"),
         ("validateTakePhotoSizeConsistency", "Photo size consistency", "Verify PHOTO_START size delta is constant across captures"),
 
@@ -1464,6 +1473,9 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 case "probeStartLivePreview": result = self.probeStartLivePreview()
                 case "probeWifiMediaListDownloadAndClear": result = self.probeWifiMediaListDownloadAndClear()
                 case "probeWifiP2PMode": result = self.probeWifiP2PMode()
+                case "validateGestureConfigReadback": result = self.validateGestureConfigReadback()
+                case "validateGestureSetAndRestore": result = self.validateGestureSetAndRestore()
+                case "validateGesturePassivePhysicalListen": result = await self.validateGesturePassivePhysicalListen()
                 case "validateActionSyncPassiveListen": result = await self.validateActionSyncPassiveListen()
                 case "validateTakePhotoSizeConsistency": result = self.validateTakePhotoSizeConsistency()
                 case "validateHiLumaDemo": result = await self.validateHiLumaDemo()
@@ -1696,6 +1708,23 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                let syncFrame = parseBleFrame(data: value), syncFrame.commandId == CMD_ACTION_SYNC {
                 actionSyncFramesSeen.append(syncFrame.payload)
                 print("[action-sync] " + decodeActionSyncFlags(syncFrame.payload))
+                return
+            }
+
+            // Gesture-mapping passive listener (see GestureProbe.swift) — captures any of the 6
+            // gesture commandIds (front/back swipe, single/double/triple click, recover) while
+            // isCapturingGestures is armed, whether pushed as a config read-back/write-confirm or
+            // as a genuine live physical-gesture event (which of these it is remains an open
+            // empirical question, see REVERSE_ENGINEERING doc §14.4).
+            let gestureCommandIds: Set<UInt8> = [
+                CMD_GESTURE_SWIPE_FRONT, CMD_GESTURE_SWIPE_BACK, CMD_GESTURE_CLICK,
+                CMD_GESTURE_DOUBLE_CLICK, CMD_GESTURE_TRIPLE_CLICK, CMD_GESTURE_RECOVER,
+            ]
+            if characteristic.uuid == UUID_CMD_NOTIFY, isCapturingGestures,
+               let gestureFrame = parseBleFrame(data: value), gestureCommandIds.contains(gestureFrame.commandId) {
+                gestureFramesSeen.append((commandId: gestureFrame.commandId, payload: gestureFrame.payload))
+                print("[gesture] commandId 0x\(String(format: "%02X", gestureFrame.commandId)) payload: " +
+                      gestureFrame.payload.map { String(format: "0x%02X", $0) }.joined(separator: " "))
                 return
             }
 

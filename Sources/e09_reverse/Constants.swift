@@ -103,5 +103,26 @@ public let PARAM_WIFI_FILE_DOWNLOAD_FINISH_NUN: UInt8 = 0x31
 public let PARAM_WIFI_FILE_DOWNLOAD_NOT_CLEAR: UInt8 = 0x01
 public let PARAM_WIFI_FILE_DOWNLOAD_CLEAR_THUMBNAIL: UInt8 = 0x00
 
+// Gesture-action mapping (see REVERSE_ENGINEERING doc §14.4) — these 6 commandIds serve BOTH as
+// glasses->app notifications (reporting the currently-assigned action for a gesture, pushed after
+// APP_GET_DEVICE_STATUS or after a write) and as app->glasses commands (assigning a NEW action to
+// that gesture) — confirmed via real call sites in EyevueDeviceGestureActivity.java.
+public let CMD_GESTURE_SWIPE_FRONT: UInt8 = 0x07
+public let CMD_GESTURE_SWIPE_BACK: UInt8 = 0x08
+public let CMD_GESTURE_CLICK: UInt8 = 0x09
+public let CMD_GESTURE_DOUBLE_CLICK: UInt8 = 0x10
+public let CMD_GESTURE_TRIPLE_CLICK: UInt8 = 0x11
+public let CMD_GESTURE_RECOVER: UInt8 = 0x43
+public let CMD_APP_GET_DEVICE_STATUS: UInt8 = 0x48
+public let PARAM_GET_DEVICE_STATUS: UInt8 = 0x00
+
+// Action codes assignable to a gesture — the same 5-value vocabulary (0x30-0x34) also used by
+// AI_SET_VOLUME/SWITCH_MUSIC elsewhere in the protocol.
+public let PARAM_ACTION_VOLUME_SMALL: UInt8 = 0x30
+public let PARAM_ACTION_VOLUME_BIG: UInt8 = 0x31
+public let PARAM_ACTION_PAUSE_PLAY_ANSWER_HANGUP: UInt8 = 0x32
+public let PARAM_ACTION_MUSIC_PREV: UInt8 = 0x33
+public let PARAM_ACTION_MUSIC_NEXT: UInt8 = 0x34
+
 // Scan duration
 public let scanDuration: TimeInterval = 20

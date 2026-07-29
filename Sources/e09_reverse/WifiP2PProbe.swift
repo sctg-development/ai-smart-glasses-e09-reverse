@@ -99,33 +99,48 @@ extension BleProbe {
         }
         print("[probeWifiP2PMode] ✅ Auto-join succeeded: \(joinResult.message)")
 
-        let rtspURL = "rtsp://192.168.49.207/xxx.mov"
+        // Real-hardware finding (REVERSE_ENGINEERING doc §9.7/§15.24): on the AP/"T" unit this
+        // tool has access to, requesting OPEN_WIFI's P2P parameter opened the EXACT SAME network
+        // as AP mode (same SSID, and the Mac was assigned an IP on the 192.168.169.0/24 subnet,
+        // not 192.168.49.0/24) — so 192.168.49.207 is the theoretically-correct P2P host per the
+        // decompiled app's constants, but may not be reachable on hardware that doesn't actually
+        // differentiate the two modes at the radio/DHCP level. Try both hosts rather than
+        // assuming which one applies to whatever unit is actually under test.
+        let candidateRtspURLs = [
+            "rtsp://192.168.49.207/xxx.mov",   // f00.d0 — "real" P2P host per decompiled constants
+            "rtsp://192.168.169.1/h264",       // f00.e0 — AP/"T" host; seen to actually respond when the glasses don't distinguish modes
+        ]
         var rtspConfirmed = false
         if isToolOnPath("ffprobe") {
-            print("[probeWifiP2PMode] ffprobe found — probing \(rtspURL) (P2P live-preview endpoint, doc §9.6)...")
-            if let info = runFfprobeOnRtspURL(rtspURL), !info.isEmpty {
-                print("[probeWifiP2PMode] ✅ RTSP stream is readable:")
-                print(info.split(separator: "\n").map { "    \($0)" }.joined(separator: "\n"))
-                rtspConfirmed = true
-            } else {
-                print("[probeWifiP2PMode] ❌ ffprobe could not read \(rtspURL) within 8s")
+            for rtspURL in candidateRtspURLs {
+                print("[probeWifiP2PMode] ffprobe found — probing \(rtspURL)...")
+                if let info = runFfprobeOnRtspURL(rtspURL), !info.isEmpty {
+                    print("[probeWifiP2PMode] ✅ RTSP stream is readable at \(rtspURL):")
+                    print(info.split(separator: "\n").map { "    \($0)" }.joined(separator: "\n"))
+                    rtspConfirmed = true
+                    break
+                } else {
+                    print("[probeWifiP2PMode] ❌ ffprobe could not read \(rtspURL) within 8s")
+                }
             }
         } else {
             print("[probeWifiP2PMode] ffprobe not found on PATH (install via `brew install ffmpeg`) — " +
-                  "test manually instead: ffplay \(rtspURL)")
+                  "test manually instead: " + candidateRtspURLs.map { "ffplay \($0)" }.joined(separator: "  OR  "))
         }
 
         // Best-effort only: the P2P file-list endpoint has never been confirmed on real hardware
-        // (every getfilelist observation so far, doc §15.23, is from the AP unit) — worth trying
-        // the same path on the P2P host in case it's identical, but do not treat failure here as
-        // a probe failure the way the RTSP check above is.
-        let fileListURL = "http://192.168.49.207/app/getfilelist"
-        print("[probeWifiP2PMode] Best-effort: trying \(fileListURL) (unconfirmed on P2P — informational only)...")
-        if let body = fetchURL(fileListURL), !body.isEmpty {
-            let preview = body.count > 300 ? String(body.prefix(300)) + "... (truncated)" : body
-            print("[probeWifiP2PMode] Got a response (interpret with caution, endpoint unconfirmed for P2P):\n\(preview)")
-        } else {
-            print("[probeWifiP2PMode] No response from \(fileListURL) (expected if P2P uses a different mechanism)")
+        // (every getfilelist observation so far, doc §15.23, is from the AP unit) — try both
+        // hosts for the same reason as the RTSP check above; failure here is informational only,
+        // never treated as a probe failure.
+        for host in ["192.168.49.207", "192.168.169.1"] {
+            let fileListURL = "http://\(host)/app/getfilelist"
+            print("[probeWifiP2PMode] Best-effort: trying \(fileListURL) (unconfirmed on P2P — informational only)...")
+            if let body = fetchURL(fileListURL), !body.isEmpty {
+                let preview = body.count > 300 ? String(body.prefix(300)) + "... (truncated)" : body
+                print("[probeWifiP2PMode] Got a response from \(host) (interpret with caution, endpoint unconfirmed for P2P):\n\(preview)")
+            } else {
+                print("[probeWifiP2PMode] No response from \(fileListURL)")
+            }
         }
 
         let cleanupFrame = buildBleFrame(
