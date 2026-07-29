@@ -83,5 +83,18 @@ public let CMD_OPEN_WIFI: UInt8 = 0x39
 public let CMD_APP_RECEIVE_WIFI_INFO: UInt8 = 0x25
 public let CMD_ACTION_SYNC: UInt8 = 0x45
 
+// Live preview (RTSP-over-WiFi, see REVERSE_ENGINEERING doc §9.6) — reuses the same
+// APP_RECEIVE_WIFI_INFO handshake as OPEN_WIFI above; GET_SUPPORT_LIVE (Command.java's 102/0x66)
+// is dead code in the real app (never actually sent) — live-support is really bit 0 of the
+// existing GET_SUPPORT_FUNCTION bitmask (see validateSupportFunction's "live" flag).
+public let CMD_APP_LIVE: UInt8 = 0x67
+public let PARAM_LIVE_TYPE_AP: UInt8 = 0x30
+public let PARAM_LIVE_TYPE_P2P: UInt8 = 0x31
+
+// WiFi session cleanup (sent by the real app when leaving a WiFi-import/live screen)
+public let CMD_FILE_DOWNLOAD_FINISH: UInt8 = 0x44
+public let PARAM_WIFI_FILE_DOWNLOAD_FINISH: UInt8 = 0x30
+public let PARAM_WIFI_FILE_DOWNLOAD_NOT_CLEAR: UInt8 = 0x01
+
 // Scan duration
 public let scanDuration: TimeInterval = 20
