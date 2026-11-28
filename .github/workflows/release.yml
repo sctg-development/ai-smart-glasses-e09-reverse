@@ -14,6 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Fetch ONNX Runtime binaries (SHA256-verified)
+        run: Scripts/fetch-ort-binaries.sh
+
       - name: Build (Release)
         run: swift build -c release
 
@@ -35,6 +38,9 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
+
+      - name: Fetch ONNX Runtime binaries (SHA256-verified)
+        run: Scripts/fetch-ort-binaries.sh
 
       - name: Build (Release)
         run: swift build -c release
