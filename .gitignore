@@ -36,3 +36,6 @@ playground.xcworkspace
 DS_Store
 .DS_Store
 .build/
+
+# ONNX Runtime binary archives (fetched by Scripts/fetch-ort-binaries.sh)
+Vendor/ort-binaries/
