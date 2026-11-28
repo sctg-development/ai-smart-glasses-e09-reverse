@@ -96,6 +96,10 @@ CoreML inference isn't available on the host Mac.
 git clone https://github.com/sctg-development/ai-smart-glasses-e09-reverse.git
 cd e09_reverse
 
+# One-time: fetch the vendored ONNX Runtime binary archives (~71 MB, SHA256-verified, not in git).
+# The upstream SwiftPM repository was removed from GitHub — see Vendor/README.md.
+Scripts/fetch-ort-binaries.sh
+
 # Debug build (fast to iterate)
 swift build
 
@@ -161,6 +165,7 @@ Options:
   --list, -l           List all available tests with their Swift names and descriptions
   --validate, -v       Run all validation tests, in order
   --test TEST_NAMES    Run specific tests only (comma-separated Swift test names)
+  --blockers           Run the opt-in MentraOS-integration blocker probes (long/interactive)
   --verbose            Display truncated frame data (20 bytes max per notification)
   --debug              Display full frame data for every notification
 
@@ -322,7 +327,7 @@ plus a 16-bit value across the whole chunk) — see `parseFileFrame`/`buildBleFr
 ## Test Reference
 
 Run `e09_reverse --list` at any time for the authoritative, up-to-date list straight from the
-source. The table below groups the 18 built-in tests by category and explains what each one
+source. The table below groups the built-in tests by category and explains what each one
 demonstrates.
 
 Tests prefixed `validate*` have a known-good expected outcome (pass/fail is meaningful). Tests
@@ -398,6 +403,44 @@ physical gesture, via a settings screen (`EyevueDeviceGestureActivity`).
 | `validateGestureSetAndRestore` | Toggle + restore round-trip on the double-click gesture, mirroring `validateSetVoiceAssistantStatus`'s pattern: reads the current assignment, writes a different one, confirms via read-back, then restores the original and confirms that too. Since this is a **persistent** device setting, the test always leaves the device exactly as it found it. |
 | `validateGesturePassivePhysicalListen` | Sends **nothing** over BLE. Arms the same gesture-capture logic and asks you to physically perform each gesture (swipe forward/backward, single/double/triple tap) on the glasses' touch surface, to determine empirically whether a genuine physical gesture also produces a live notification — as opposed to these commandIds only ever appearing as a config read-back/write-confirm, which is all the other two tests above can observe. |
 
+### MentraOS-integration blocker probes (opt-in)
+
+Seven probes that turn the open questions of
+[`README-MentraOS-integration.md`](https://github.com/sctg-development/ai-smart-glasses-e09/blob/main/README-MentraOS-integration.md)
+(§7, "Risks and unknowns") into **measurements**. They are long-running and/or interactive, so a
+plain `--validate` skips them. Run them all, in a sensible order, with:
+
+```bash
+swift run e09_reverse --blockers                      # or run the .app bundle (needed for Wi-Fi probes)
+swift run e09_reverse --test probeBlockerMicSoak      # a single probe
+E09_SOAK_SECONDS=3600 E09_UNIT_LABEL=unit-A swift run e09_reverse --test probeBlockerMicSoak
+```
+
+Unlike the exploratory `probe*` tests above, these apply explicit PASS / WARN / FAIL criteria and
+write a JSON report to `./blocker_reports/<probe>_<timestamp>.json`. The runner shows ✅ for
+PASS/WARN and ❌ for FAIL **or INCONCLUSIVE** (a measurement that could not be taken is never
+reported as a pass). Read the printed verdict lines, not just the icon.
+
+| Test | Risk | What it measures | FAIL means |
+|------|------|------------------|------------|
+| `probeBlockerIdentity` | R1 | Advertisement data, GATT layout, `0x64` PID/VID, firmware versions, capability mask, standard-vs-proprietary battery cross-check; proposes a fail-closed scan matcher | No usable discriminator at scan time |
+| `probeBlockerMicSoak` | R2 | Holds the BLE Opus stream (`0x57`) for `E09_SOAK_SECONDS`: packets/s per second, gaps, stalls (with one auto-restart), Opus decode failures, link drops, battery start/10 min/end and the latency of battery queries *during* the stream | Link drop, no stream, or firmware stalls the stream without recovery |
+| `probeBlockerPhotoBle` | R3a | `E09_PHOTO_ITERATIONS` captures: ack / first-chunk / end timestamps, throughput, JPEG dimensions, failures; saves `photo_ble_sample.jpg` | All transfers fail |
+| `probeBlockerPhotoWifi` | R3b | Open AP → SSID → join → HTTP ready → capture *while the AP is up* → time until the new file is listed → 3 timed downloads → Wi-Fi/internet recovery after leaving the AP. **Never deletes media** (always `NOT_CLEAR`) | HTTP never ready, or no download succeeds |
+| `probeBlockerGestures` | R6 | Guided, one gesture per window (+ control window, nod, shake, wear toggle); prints a gesture → BLE-signature matrix, invisible gestures and signature collisions | No gesture is observable |
+| `probeBlockerA2dpCoexistence` | R8 | BLE photo transfers and the mic stream while a tone plays to the glasses over classic A2DP; asks you to confirm what you hear, then checks audio recovery (the MentraOS #1233 failure never recovered without a reboot) | Audio does not recover |
+| `probeBlockerRtsp` | R12 | Time to first frame (3 runs), sustained fps and dropped frames over 15 s, BLE responsiveness while video flows (needs `ffmpeg`) | No frame readable, TTFF > 8 s or < 10 fps |
+
+Limits you must keep in mind when reading a result:
+
+- **macOS only.** The iOS "Join network?" prompt, background Wi-Fi joins and classic-audio pairing
+  UX cannot be measured here. Those risks remain open until tested on a phone.
+- **One unit, one firmware, one Mac** per report. Set `E09_UNIT_LABEL` and compare reports.
+- The Wi-Fi probes need the `.app` bundle (Location Services) — see
+  [Wi-Fi tests: building the `.app` bundle](#wi-fi-tests-building-the-app-bundle).
+- `probeBlockerA2dpCoexistence` needs the glasses paired as a classic audio device **and** selected
+  as the Mac's default output (set `E09_AUDIO_NAME` if the classic name differs from the BLE name).
+
 ### "Hi Luma" AI demo (requires Mistral AI)
 
 | Test | What it demonstrates |
@@ -454,6 +497,16 @@ language and a matching voice for playback.
 | `MISTRAL_API_KEY` | Automatic transcription of any captured audio, and the entire `validateHiLumaDemo` pipeline | none — STT/demo features are skipped entirely if unset |
 | `MISTRAL_LANGUAGE` | Reply language + TTS voice selection in `validateHiLumaDemo`; STT language hint elsewhere | `fr` |
 
+Blocker probes (see [MentraOS-integration blocker probes](#mentraos-integration-blocker-probes-opt-in)):
+
+| Variable | Used by | Default |
+|----------|---------|---------|
+| `E09_SOAK_SECONDS` | `probeBlockerMicSoak` (use `3600` for the decisive run; under 30 min it is only a smoke test) | `300` (minimum `30`) |
+| `E09_PHOTO_ITERATIONS` | `probeBlockerPhotoBle` | `5` |
+| `E09_GESTURE_WINDOW` | `probeBlockerGestures` — seconds per listening window | `10` |
+| `E09_AUDIO_NAME` | `probeBlockerA2dpCoexistence` — name of the glasses as a Mac audio output | the BLE target name |
+| `E09_UNIT_LABEL` | all blocker probes — free-text label stored in each JSON report, to compare units/firmware | none |
+
 ```bash
 export MISTRAL_API_KEY="your-key-here"
 export MISTRAL_LANGUAGE="en"   # optional
@@ -469,6 +522,9 @@ Generated in the current working directory unless noted otherwise:
 - **Audio**: `<label>_<ISO8601-timestamp>.ogg` — RFC 3533/7845-compliant Ogg Opus files, one per
   capture, decodable by any standard player (`ffplay`, `afplay`, VLC, …)
 - **Photos**: `photo_<ISO8601-timestamp>.jpg`
+- **Blocker reports**: `blocker_reports/<probe>_<ISO8601-timestamp>.json` (plus
+  `photo_ble_sample.jpg` / `photo_wifi_sample.jpg`) — one JSON per probe run with raw metrics,
+  notes and verdicts
 - **Hi Luma demo TTS replies**: written to a temporary file and deleted automatically after
   playback (kept only if playback itself fails, for troubleshooting)
 

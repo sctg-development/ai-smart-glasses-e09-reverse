@@ -128,6 +128,27 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     // once per discovered service).
     var pendingServiceCount = 0
 
+    // MARK: Instrumentation shared with BlockerProbes.swift
+    //
+    // The "blocker" probes (see BlockerProbes.swift) need to observe EVERY notification with a
+    // precise timestamp, independently of the arm-a-flag state machine in didUpdateValueFor below.
+    // Subscribers are called first, on `bleQueue`, before any other handling, and never consume or
+    // alter the notification, so legacy tests behave exactly as before.
+    typealias NotificationTap = (_ characteristic: CBCharacteristic, _ value: Data, _ uptime: TimeInterval) -> Void
+    private let tapLock = NSLock()
+    private var notificationTaps: [UUID: NotificationTap] = [:]
+
+    /// Advertisement data (and RSSI) of the peripheral we matched during scanning. Kept so that the
+    /// identity-fingerprint probe can report what the glasses actually advertise — the protocol
+    /// spec does not document a stable name prefix or service filter (risk R1).
+    var matchedAdvertisement: [String: Any]? = nil
+    var matchedRssi: Int? = nil
+
+    /// System uptimes (seconds) at which CoreBluetooth reported the peripheral as disconnected.
+    /// Read by long-running probes (mic soak) to tell "firmware stopped streaming" apart from
+    /// "the link dropped".
+    var disconnectUptimes: [TimeInterval] = []
+
     // CBCentralManager delegate/notification callbacks are delivered on this queue. It MUST be a
     // queue distinct from whatever thread runs the validation tests below: those tests block
     // synchronously on `responseSemaphore.wait(...)`/`Thread.sleep(...)`, and `DispatchSemaphore.wait`
@@ -184,7 +205,11 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
         // --- "Hi Luma" end-to-end demo (Mistral AI) ---
         ("validateHiLumaDemo", "Hi Luma demo (Mistral AI)", "Real wake word -> Mistral STT -> chat/tool routing -> photo/time/vision -> Mistral TTS playback (requires MISTRAL_API_KEY)"),
-    ]
+    ] + BleProbe.blockerTests
+
+    /// Opt-in probes (BlockerProbes.swift) are long-running and/or interactive, so a plain
+    /// `--validate` skips them; run them with `--blockers` or `--test <swiftName>`.
+    static let optInTestNames: Set<String> = Set(BleProbe.blockerTests.map { $0.swiftName })
 
     func start() {
         print("Looking for a device whose name contains \"\(targetName)\"...")
@@ -1435,8 +1460,14 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     }
                     return selectedTests
                 } else {
-                    // Run all tests
-                    return BleProbe.allTests
+                    // Run all regular tests; opt-in blocker probes are long/interactive.
+                    let skipped = BleProbe.allTests.filter { BleProbe.optInTestNames.contains($0.swiftName) }
+                    if !skipped.isEmpty {
+                        print("[runValidationTests] \(skipped.count) opt-in blocker probe(s) skipped " +
+                              "(use --blockers, or --test <swiftName>): " +
+                              skipped.map { $0.swiftName }.joined(separator: ", "))
+                    }
+                    return BleProbe.allTests.filter { !BleProbe.optInTestNames.contains($0.swiftName) }
                 }
             }()
 
@@ -1481,6 +1512,13 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 case "validateActionSyncPassiveListen": result = await self.validateActionSyncPassiveListen()
                 case "validateTakePhotoSizeConsistency": result = self.validateTakePhotoSizeConsistency()
                 case "validateHiLumaDemo": result = await self.validateHiLumaDemo()
+                case "probeBlockerIdentity": result = await self.probeBlockerIdentity()
+                case "probeBlockerMicSoak": result = await self.probeBlockerMicSoak()
+                case "probeBlockerPhotoBle": result = await self.probeBlockerPhotoBle()
+                case "probeBlockerPhotoWifi": result = await self.probeBlockerPhotoWifi()
+                case "probeBlockerGestures": result = await self.probeBlockerGestures()
+                case "probeBlockerA2dpCoexistence": result = await self.probeBlockerA2dpCoexistence()
+                case "probeBlockerRtsp": result = await self.probeBlockerRtsp()
                 default: result = false
                 }
                 
@@ -1586,6 +1624,8 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         if name.contains(targetName), connectingPeripheral == nil {
             print("[match] \"\(name)\" matches \"\(targetName)\" — connecting directly " +
                   "(no service filter) to inspect its real GATT services...")
+            matchedAdvertisement = advertisementData
+            matchedRssi = RSSI.intValue
             connectingPeripheral = peripheral
             central.stopScan()
             central.connect(peripheral, options: nil)
@@ -1684,6 +1724,32 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         }
     }
     
+    // MARK: - Notification taps (used by BlockerProbes.swift)
+
+    /// Registers a read-only observer for every incoming notification. Returns a token for `removeTap`.
+    func addTap(_ tap: @escaping NotificationTap) -> UUID {
+        let token = UUID()
+        tapLock.lock(); notificationTaps[token] = tap; tapLock.unlock()
+        return token
+    }
+
+    func removeTap(_ token: UUID) {
+        tapLock.lock(); notificationTaps.removeValue(forKey: token); tapLock.unlock()
+    }
+
+    private func dispatchTaps(_ characteristic: CBCharacteristic, _ value: Data) {
+        let now = ProcessInfo.processInfo.systemUptime
+        tapLock.lock(); let taps = Array(notificationTaps.values); tapLock.unlock()
+        for tap in taps { tap(characteristic, value, now) }
+    }
+
+    /// Records link loss instead of silently ignoring it (the tool previously had no handler at
+    /// all, so a dropped connection mid-test was indistinguishable from a silent device).
+    public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        disconnectUptimes.append(ProcessInfo.processInfo.systemUptime)
+        print("\n[disconnected] \(peripheral.identifier) error=\(error?.localizedDescription ?? "none")")
+    }
+
     // MARK: - Response Handling
     
     /// Called when a characteristic value is updated (notification received)
@@ -1703,6 +1769,8 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         
         // Process the received value if present
         if let value = characteristic.value {
+            dispatchTaps(characteristic, value)
+
             // ACTION_SYNC (0x45) passive listener for validateActionSyncPassiveListen —
             // purely observational, does not interfere with any other expectedResponseCommandId
             // wait since it only activates while isCapturingActionSync is explicitly armed.

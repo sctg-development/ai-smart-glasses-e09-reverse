@@ -105,6 +105,11 @@ public struct CLI {
                     i += 1 // Skip the next argument since we've processed it
                 }
             
+            case "--blockers":
+                // Opt-in "blocker" probes (BlockerProbes.swift), run in a sensible order.
+                specificTestNames = BleProbe.blockerTests.map { $0.swiftName }
+                executionMode = .validate
+
             // Output mode flags
             case "--debug":
                 outputMode = .debug
@@ -137,6 +142,8 @@ public struct CLI {
           --list, -l           List all available tests with their Swift names and descriptions
           --validate, -v       Run all validation tests
           --test TEST_NAMES    Run specific tests only (comma-separated Swift test names)
+          --blockers           Run the opt-in MentraOS-integration blocker probes (long/interactive,
+                               write JSON reports to ./blocker_reports; see README-MentraOS-integration.md)
           --verbose            Display truncated frame data (20 bytes max)
           --debug              Display full frame data
           
