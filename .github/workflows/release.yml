@@ -75,3 +75,50 @@ jobs:
           files: ${{ env.ARCHIVE_NAME }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Universal (arm64 + x86_64) .app bundle. It exists because macOS only grants Location Services
+  # to a real bundle with an Info.plist, and CoreWLAN needs it to scan/join the glasses' Wi-Fi AP:
+  # the bare executables above cannot run the Wi-Fi probes (see Scripts/make-app-bundle.sh).
+  build-universal-app:
+    name: Build (Universal .app)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch ONNX Runtime binaries (SHA256-verified)
+        run: Scripts/fetch-ort-binaries.sh
+
+      - name: Build the universal .app bundle
+        env:
+          UNIVERSAL: "1"
+          E09_SKIP_SIGN: "1"                       # signed in the next step
+          APP_VERSION: ${{ github.event.release.tag_name }}
+        run: Scripts/make-app-bundle.sh release
+
+      - name: Check both architectures are present
+        run: |
+          archs="$(lipo -archs BleProbe.app/Contents/MacOS/BleProbe)"
+          echo "architectures: $archs"
+          case "$archs" in *arm64*x86_64*|*x86_64*arm64*) ;; *) echo "::error::not a universal binary: $archs"; exit 1 ;; esac
+
+      - name: Code sign (Developer ID, hardened runtime)
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+        # Only the executable is signed (not --deep, not the SwiftPM resource bundles): see the
+        # comment in Scripts/make-app-bundle.sh about codesign and ".bundle" directories.
+        run: Scripts/ci-codesign.sh BleProbe.app/Contents/MacOS/BleProbe
+
+      - name: Create archive
+        # ditto keeps the bundle structure and extended attributes; plain `zip` can break them.
+        run: |
+          ditto -c -k --keepParent BleProbe.app BleProbe-universal.app.zip
+          echo "ARCHIVE_NAME=BleProbe-universal.app.zip" >> $GITHUB_ENV
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ARCHIVE_NAME }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

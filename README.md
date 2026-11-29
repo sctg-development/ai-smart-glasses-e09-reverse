@@ -124,11 +124,19 @@ and critically, **a bare executable has no bundle identity for TCC to prompt aga
 grant for**, so running `.build/debug/e09_reverse` (or `swift run`) directly means those three
 tests can never get authorized, no matter what you enable in System Settings.
 
-To make Wi-Fi auto-join actually work, wrap the build in a minimal `.app` bundle first:
+**Easiest: download the ready-made bundle.** Each release ships `BleProbe-universal.app.zip`, a
+universal (Apple Silicon + Intel) `.app`, signed with a Developer ID certificate when the release
+was built with the signing secrets. Unzip it and run
+`./BleProbe.app/Contents/MacOS/BleProbe --blockers` from a terminal (not via `open`). It is **not
+notarized**, so a copy downloaded with a browser may be quarantined by Gatekeeper: clear it with
+`xattr -dr com.apple.quarantine BleProbe.app` (or download with `gh release download`).
+
+Or build it yourself — wrap the build in a minimal `.app` bundle:
 
 ```bash
 Scripts/make-app-bundle.sh          # debug build (default)
 Scripts/make-app-bundle.sh release  # or a release build
+UNIVERSAL=1 Scripts/make-app-bundle.sh release  # arm64 + x86_64 (what the release workflow builds)
 
 # Run the binary DIRECTLY from inside the bundle — NOT via `open`, which would detach
 # stdin/stdout and break every interactive test:
