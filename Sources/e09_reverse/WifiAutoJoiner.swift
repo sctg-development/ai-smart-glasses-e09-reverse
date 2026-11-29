@@ -84,10 +84,13 @@ enum WifiAutoJoiner {
             do {
                 let networks = try interface.scanForNetworks(withSSID: ssid.data(using: .utf8))
                 guard let network = networks.first(where: { $0.ssid == ssid }) else {
-                    lastError = "scan on attempt \(attempt)/\(maxAttempts) did not find \"\(ssid)\" " +
-                                 "(\(networks.count) other network(s) seen) — if this keeps happening, " +
-                                 "check System Settings > Privacy & Security > Location Services is " +
-                                 "enabled for your terminal app; CoreWLAN scans return empty without it"
+                    // The scan is DIRECTED (withSSID:), so it only ever returns the target network:
+                    // an empty result means "not broadcasting (yet)", not "Wi-Fi scanning is broken".
+                    // On the E09 the AP starts beaconing roughly 18-20 s after the open command (field
+                    // run, Nov 2026), so the first ~5 attempts normally come back empty.
+                    lastError = "directed scan on attempt \(attempt)/\(maxAttempts) did not find \"\(ssid)\" " +
+                                 "(normal for the first ~18 s while the glasses start their AP; if it never " +
+                                 "appears, check Location Services is enabled for this app)"
                     print("[WifiAutoJoiner] \(lastError!)")
                     if attempt < maxAttempts { Thread.sleep(forTimeInterval: attemptInterval) }
                     continue

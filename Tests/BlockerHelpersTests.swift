@@ -94,6 +94,96 @@ final class BlockerHelpersTests: XCTestCase {
         XCTAssertEqual(result.observable["swipeForward"], ["SOUND_VOLUME_PUSH"])
     }
 
+
+    // MARK: Photo chunk repair (firmware re-sends a 500-byte chunk)
+
+    /// Splits `bytes` into 500-byte chunks with cumulative declared offsets, like PHOTO_TRANS does.
+    private func chunked(_ bytes: [UInt8], size: Int = 500) -> [(offset: Int, data: [UInt8])] {
+        var result: [(offset: Int, data: [UInt8])] = []
+        var offset = 0
+        while offset < bytes.count {
+            let end = min(offset + size, bytes.count)
+            result.append((offset, Array(bytes[offset..<end])))
+            offset = end
+        }
+        return result
+    }
+
+    /// Pseudo-random but deterministic bytes, so no two 500-byte blocks are accidentally equal.
+    private func sampleImage(count: Int) -> [UInt8] {
+        var state: UInt32 = 12345
+        return (0..<count).map { _ in state = state &* 1664525 &+ 1013904223; return UInt8(truncatingIfNeeded: state >> 16) }
+    }
+
+    func testResentChunkIsRemovedAndTheAnnouncedSizeRestored() throws {
+        let original = sampleImage(count: 11404)                 // the size of the real anomalous capture
+        var chunks = chunked(original)
+        // The glasses re-send chunk 7 and keep counting offsets: the shifted stream.
+        var shifted: [(offset: Int, data: [UInt8])] = []
+        var offset = 0
+        for (index, chunk) in chunks.enumerated() {
+            shifted.append((offset, chunk.data)); offset += chunk.data.count
+            if index == 7 { shifted.append((offset, chunk.data)); offset += chunk.data.count }
+        }
+        chunks = shifted
+        XCTAssertEqual(offset, 11404 + 500)
+
+        let repaired = try XCTUnwrap(rebuildPhotoDroppingDuplicateChunks(chunks: chunks, announcedSize: 11404))
+        XCTAssertEqual(repaired.removedChunks, 1)
+        XCTAssertEqual(Array(repaired.data), original, "the image must be byte-identical to the original")
+    }
+
+    func testNoExcessMeansNoChangeEvenWithIdenticalNeighbours() {
+        // A flat image area legitimately produces identical consecutive chunks: leave it alone.
+        var bytes = sampleImage(count: 1000)
+        bytes.append(contentsOf: Array(repeating: 0x55, count: 1000))   // two identical 500-byte chunks
+        XCTAssertNil(rebuildPhotoDroppingDuplicateChunks(chunks: chunked(bytes), announcedSize: bytes.count))
+    }
+
+    func testRepairRefusesWhenOffsetsAreNotContiguous() {
+        var chunks = chunked(sampleImage(count: 3000))
+        chunks.insert(chunks[2], at: 3)                                   // duplicate payload ...
+        // ... but keep the original declared offsets (a lost/reordered chunk, not a shifted stream).
+        XCTAssertNil(rebuildPhotoDroppingDuplicateChunks(chunks: chunks, announcedSize: 3000))
+    }
+
+    func testRepairRefusesWhenNoCandidateMatchesTheExcess() {
+        // Extra bytes that are not a duplicated chunk: do not guess.
+        var bytes = sampleImage(count: 2000)
+        bytes.append(contentsOf: sampleImage(count: 123))
+        XCTAssertNil(rebuildPhotoDroppingDuplicateChunks(chunks: chunked(bytes), announcedSize: 2000))
+    }
+
+    func testShortLastChunkDuplicateIsAlsoRepaired() throws {
+        let original = sampleImage(count: 1230)                           // chunks 500, 500, 230
+        var shifted: [(offset: Int, data: [UInt8])] = []
+        var offset = 0
+        for chunk in chunked(original) {
+            shifted.append((offset, chunk.data)); offset += chunk.data.count
+        }
+        shifted.append((offset, shifted.last!.data))                      // last (230 B) chunk sent twice
+        let repaired = try XCTUnwrap(rebuildPhotoDroppingDuplicateChunks(chunks: shifted, announcedSize: 1230))
+        XCTAssertEqual(Array(repaired.data), original)
+    }
+
+    func testDominantSwipeDirectionIgnoresAStrayReturnEvent() {
+        // Field run 2: swipe forward = 3 x isVolumeUp + 1 x isVolumeDown (return motion), assigned volumeDown.
+        let matrix: [String: [String: Int]] = [
+            "control": ["BATTERY_PUSH": 2],
+            "swipeForward": ["ACTION_SYNC{isVolumeDown}": 1, "ACTION_SYNC{isVolumeUp}": 3, "SOUND_VOLUME_PUSH": 4],
+            "swipeBackward": ["ACTION_SYNC{isVolumeDown}": 4, "SOUND_VOLUME_PUSH": 4],
+            "click": ["ACTION_SYNC{isPlayMusic}": 4],
+            "doubleClick": [:], "tripleClick": [:],
+            "longPress": ["BATTERY_PUSH": 1], "nod": ["BATTERY_PUSH": 1], "shake": [:], "wearToggle": [:],
+        ]
+        let result = analyzeGestureMatrix(matrix, assignments: fieldAssignments)
+        XCTAssertEqual(result.directionMismatches.count, 2, "both swipes contradict the assignment")
+        // BATTERY_PUSH is periodic noise (seen in the control window), so these are invisible, not weak.
+        XCTAssertEqual(result.invisible, ["doubleClick", "longPress", "nod", "shake", "tripleClick", "wearToggle"])
+        XCTAssertEqual(result.observable.keys.sorted(), ["click", "swipeBackward", "swipeForward"])
+        XCTAssertEqual(result.distinctSignatureCount, 3)
+    }
+
     // MARK: JPEG integrity
 
     func testJpegTerminatedAcceptsZeroPaddingLikeTheGlassesSample() {

@@ -203,6 +203,65 @@ final class BlockerReport {
     }
 }
 
+/// A photo rebuilt without the chunks the glasses sent twice.
+struct RepairedPhoto {
+    var data: Data
+    /// Number of duplicate chunks dropped.
+    var removedChunks: Int
+}
+
+/// Removes chunks that the glasses re-sent, using the size announced in PHOTO_START as arbiter.
+///
+/// Field finding (Nov 2026, E09): in about a quarter of BLE captures (4 of 15) the firmware re-sends one chunk
+/// (500-byte payload) and keeps advancing the declared offset, so every later chunk is shifted by
+/// 500 bytes and the received total is `announced + 500`. The reassembly writes each chunk at its
+/// declared offset, which cannot notice that. This function can: a duplicate is a chunk whose
+/// payload equals the previous chunk's, and the chunks to drop are those whose total length equals
+/// the excess.
+///
+/// It is deliberately conservative and returns nil (leave the data as received) when:
+///   - there is no excess (identical consecutive chunks are then legitimate image data);
+///   - the offsets are not contiguous in arrival order (a chunk was lost or reordered: guessing
+///     would hide a different problem);
+///   - no set of duplicate candidates adds up to exactly the excess.
+///
+/// - Parameters:
+///   - chunks: PHOTO_TRANS chunks in arrival order (declared offset, payload).
+///   - announcedSize: total JPEG size from PHOTO_START.
+func rebuildPhotoDroppingDuplicateChunks(chunks: [(offset: Int, data: [UInt8])], announcedSize: Int) -> RepairedPhoto? {
+    guard !chunks.isEmpty else { return nil }
+    var running = 0
+    for chunk in chunks {
+        guard chunk.offset == running else { return nil }   // gap, overlap or reordering
+        running += chunk.data.count
+    }
+    let excess = running - announcedSize
+    guard excess > 0 else { return nil }
+
+    // Chunks identical to their predecessor are the only candidates for removal.
+    let candidates = chunks.indices.filter { $0 > 0 && chunks[$0].data == chunks[$0 - 1].data }
+    guard !candidates.isEmpty else { return nil }
+
+    // Exact-sum search over the candidates (there are almost always 1; cap the search at 12).
+    let pool = Array(candidates.prefix(12))
+    var chosen: [Int]?
+    for mask in 1..<(1 << pool.count) {
+        var sum = 0
+        var members: [Int] = []
+        for (bit, index) in pool.enumerated() where mask & (1 << bit) != 0 {
+            sum += chunks[index].data.count
+            members.append(index)
+        }
+        if sum == excess, chosen == nil || members.count < chosen!.count { chosen = members }
+    }
+    guard let drop = chosen else { return nil }
+
+    var rebuilt = Data(capacity: announcedSize)
+    for (index, chunk) in chunks.enumerated() where !drop.contains(index) { rebuilt.append(contentsOf: chunk.data) }
+    guard rebuilt.count == announcedSize else { return nil }
+    return RepairedPhoto(data: rebuilt, removedChunks: drop.count)
+}
+
 /// Result of `analyzeGestureMatrix`.
 struct GestureAnalysis {
     /// Signatures seen while the operator did nothing (subtracted from every gesture).
@@ -246,10 +305,12 @@ func analyzeGestureMatrix(_ matrix: [String: [String: Int]], assignments: [Strin
     var mismatches: [String] = []
     for step in ["swipeForward", "swipeBackward"] {
         guard let assigned = assignments[step], let seen = matrix[step] else { continue }
-        let sawUp = seen.keys.contains { $0.contains("isVolumeUp") }
-        let sawDown = seen.keys.contains { $0.contains("isVolumeDown") }
-        if (assigned == "volumeDown" && sawUp && !sawDown) || (assigned == "volumeUp" && sawDown && !sawUp) {
-            mismatches.append("\(step): assigned \(assigned) but the glasses reported \(sawUp ? "isVolumeUp" : "isVolumeDown")")
+        // Compare by event count, not presence: a swipe's return motion can emit one stray event of
+        // the opposite direction (field run 2: swipe forward gave isVolumeUp ×3 and isVolumeDown ×1).
+        let ups = seen.filter { $0.key.contains("isVolumeUp") }.values.reduce(0, +)
+        let downs = seen.filter { $0.key.contains("isVolumeDown") }.values.reduce(0, +)
+        if (assigned == "volumeDown" && ups > downs) || (assigned == "volumeUp" && downs > ups) {
+            mismatches.append("\(step): assigned \(assigned) but the glasses mostly reported \(ups > downs ? "isVolumeUp" : "isVolumeDown") (\(ups) up, \(downs) down)")
         }
     }
     let grouped = Dictionary(grouping: observable.keys, by: { observable[$0]!.sorted().joined(separator: "|") })
@@ -406,6 +467,8 @@ extension BleProbe {
         var width: Int?
         var height: Int?
         var jpeg: Data?
+        /// Chunks the glasses re-sent that were removed to restore the announced size.
+        var duplicateChunksRemoved = 0
     }
 
     /// Takes one high-quality photo and times each phase of the BLE preview transfer.
@@ -420,6 +483,8 @@ extension BleProbe {
         while photoSemaphore.wait(timeout: .now()) == .success {}   // drop a stale PHOTO_END signal
         photoBuffer = Data()
         expectedPhotoSize = nil
+        photoChunks = []
+        photoDuplicateChunksRemoved = 0
         photoTransferComplete = false
         isCapturingPhoto = true
 
@@ -451,6 +516,7 @@ extension BleProbe {
         timing.bytes = photoBuffer.count
         timing.announcedBytes = expectedPhotoSize
         timing.complete = photoTransferComplete
+        timing.duplicateChunksRemoved = photoDuplicateChunksRemoved
         if timing.complete, let dims = jpegDimensions(photoBuffer) {
             timing.width = dims.width
             timing.height = dims.height
@@ -900,6 +966,7 @@ extension BleProbe {
         // bytes MORE than announced, which suggests a duplicated chunk or a header that
         // under-reports; the saved copy lets you check whether the image still decodes.
         var anomalies: [String] = []
+        var duplicateChunkCaptures = 0
 
         for i in 1...iterations {
             let timing = captureBlePhotoTimed()
@@ -917,6 +984,10 @@ extension BleProbe {
             if let w = timing.width, let h = timing.height { sizes.append("\(w)x\(h)") }
             report.note(String(format: "capture %d/%d: ok, %d bytes, %.2f s total (transfer %.2f s)",
                                i, iterations, timing.bytes, end - timing.wrote, end - start))
+            if timing.duplicateChunksRemoved > 0 {
+                duplicateChunkCaptures += 1
+                report.note("capture \(i): the glasses re-sent \(timing.duplicateChunksRemoved) chunk(s); removed, image restored to the announced size")
+            }
             let sizeDelta = timing.bytes - (timing.announcedBytes ?? timing.bytes)
             let wellFormed = timing.jpeg.map(jpegIsTerminated) ?? false
             if sizeDelta != 0 || !wellFormed {
@@ -946,11 +1017,15 @@ extension BleProbe {
         report.set("throughputKBps", Stats.summary(throughput))
         report.set("resolutions", Array(Set(sizes)))
         report.set("sizeOrIntegrityAnomalies", anomalies)
+        report.set("capturesWithResentChunk", duplicateChunkCaptures)
 
         if failures == iterations {
             report.verdict(.fail, "all \(iterations) BLE photo transfers failed")
         } else {
             if failures > 0 { report.verdict(.warn, "\(failures)/\(iterations) transfers failed or were truncated") }
+            if duplicateChunkCaptures > 0 {
+                report.verdict(.warn, "\(duplicateChunkCaptures)/\(iterations) captures contained a chunk re-sent by the glasses (shifting the rest by 500 bytes); repaired here by removing the duplicate, but a client MUST do the same or the image is corrupt")
+            }
             if !anomalies.isEmpty {
                 report.verdict(.warn, "\(anomalies.count)/\(iterations) transfers had a size mismatch or unterminated JPEG: \(anomalies.joined(separator: "; ")) — the client must validate the JPEG, not trust the announced size")
             }
@@ -1352,6 +1427,11 @@ extension BleProbe {
                 report.verdict(.inconclusive, "aborted: glasses not routed as audio output")
                 return report.finish()
             }
+            // The operator normally selects the output while this prompt waits, so look again and
+            // record the state the measurement actually ran with (field run 2: the first reading
+            // said "not default" but the tone was then heard on the glasses).
+            let after = glassesAudioRoute(named: audioName)
+            report.set("glassesIsDefaultOutputAfterPrompt", after.isDefault)
         }
 
         // Pre-flight 2: a tone BEFORE any BLE activity. If the operator cannot hear it on the glasses
@@ -1442,6 +1522,9 @@ extension BleProbe {
         // Verdicts.
         if recovered == false {
             report.verdict(.fail, "audio did not recover after BLE activity — same failure class as MentraOS #1233")
+        }
+        if baseline.ok < 3 {
+            report.verdict(.warn, "\(3 - baseline.ok)/3 baseline photo transfer(s) failed in silence, before any audio: a BLE photo reliability issue that is NOT attributable to A2DP")
         }
         if glitchesPhotos == true || glitchesMic == true {
             report.verdict(.warn, "audible glitches while BLE transfers/mic run alongside A2DP")

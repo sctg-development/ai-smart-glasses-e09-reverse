@@ -93,6 +93,11 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     // Highest (offset + length) written so far — used to detect a PHOTO_TRANS chunk that
     // overlaps/duplicates data already written (see the offset-based reassembly below).
     var photoHighWaterMark: Int = 0
+    /// Every PHOTO_TRANS chunk of the current capture in arrival order (declared offset + payload),
+    /// kept so a firmware-duplicated chunk can be detected and removed at PHOTO_END.
+    var photoChunks: [(offset: Int, data: [UInt8])] = []
+    /// Number of duplicated chunks removed from the current capture (reset by captureBlePhotoTimed).
+    var photoDuplicateChunksRemoved: Int = 0
     let photoSemaphore = DispatchSemaphore(value: 0)
 
     // ACTION_SYNC passive-listen state (validateActionSyncPassiveListen)
@@ -1817,6 +1822,7 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     // relying on arrival order.
                     photoBuffer = Data(count: expectedPhotoSize ?? 0)
                     photoHighWaterMark = 0
+                    photoChunks = []
                     print("[photo] PHOTO_START — expecting \(expectedPhotoSize.map(String.init) ?? "an unknown number of") bytes")
                 case CMD_PHOTO_TRANS:
                     // The first 4 bytes are the cumulative byte offset already transferred before
@@ -1841,11 +1847,23 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     }
                     photoBuffer.replaceSubrange(offset..<endOffset, with: chunkData)
                     photoHighWaterMark = max(photoHighWaterMark, endOffset)
+                    photoChunks.append((offset, chunkData))
                 case CMD_PHOTO_END:
                     photoTransferComplete = true
                     if let expected = expectedPhotoSize, photoHighWaterMark < expected {
                         print("[photo] ⚠️ PHOTO_END arrived after only \(photoHighWaterMark) of \(expected) " +
                               "bytes were actually written — at least one chunk was likely lost")
+                    }
+                    // Field finding (Nov 2026): in about a quarter of captures (4 of 15) the GLASSES re-send one 500-byte
+                    // chunk and keep advancing the declared offset, so everything after it is shifted
+                    // by 500 bytes and the image holds a duplicated block (total = announced + 500).
+                    // Writing at the declared offset cannot detect that; the announced size can.
+                    if let expected = expectedPhotoSize, photoBuffer.count > expected,
+                       let repaired = rebuildPhotoDroppingDuplicateChunks(chunks: photoChunks, announcedSize: expected) {
+                        print("[photo] ⚠️ glasses re-sent \(repaired.removedChunks) chunk(s): removed the duplicate, " +
+                              "\(photoBuffer.count) → \(repaired.data.count) bytes (= announced size)")
+                        photoBuffer = repaired.data
+                        photoDuplicateChunksRemoved += repaired.removedChunks
                     }
                     print("[photo] PHOTO_END — received \(photoBuffer.count) bytes total")
                     photoSemaphore.signal()
