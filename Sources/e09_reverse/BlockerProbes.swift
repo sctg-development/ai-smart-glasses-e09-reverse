@@ -168,6 +168,11 @@ final class BlockerReport {
         print("[\(probe)] \(status.label): \(detail)")
     }
 
+    /// True once any verdict was recorded. Probes use `!hasVerdicts` to add their final PASS: testing
+    /// `overall == .inconclusive` instead (as the first versions did) also fired when an explicit
+    /// INCONCLUSIVE verdict existed, printing a misleading "PASS" next to it.
+    var hasVerdicts: Bool { !verdicts.isEmpty }
+
     /// The worst verdict wins; a probe with no verdict at all is inconclusive.
     var overall: BlockerStatus {
         verdicts.map { $0.status }.max(by: { $0.rawValue < $1.rawValue }) ?? .inconclusive
@@ -212,30 +217,32 @@ struct RepairedPhoto {
 
 /// Removes chunks that the glasses re-sent, using the size announced in PHOTO_START as arbiter.
 ///
-/// Field finding (Nov 2026, E09): in about a quarter of BLE captures (4 of 15) the firmware re-sends one chunk
-/// (500-byte payload) and keeps advancing the declared offset, so every later chunk is shifted by
-/// 500 bytes and the received total is `announced + 500`. The reassembly writes each chunk at its
-/// declared offset, which cannot notice that. This function can: a duplicate is a chunk whose
-/// payload equals the previous chunk's, and the chunks to drop are those whose total length equals
-/// the excess.
+/// Field finding (Nov 2026, E09): in about a quarter of BLE captures (4 of 15) the firmware re-sends
+/// one chunk (500-byte payload), so the received total is `announced + 500` and the image holds a
+/// duplicated block. The duplicate can be the FIRST chunk (the JPEG header) as well as a middle one.
+/// A duplicate is a chunk whose payload equals the previous chunk's in ARRIVAL order, and the chunks
+/// to drop are those whose total length equals the excess.
 ///
-/// It is deliberately conservative and returns nil (leave the data as received) when:
-///   - there is no excess (identical consecutive chunks are then legitimate image data);
-///   - the offsets are not contiguous in arrival order (a chunk was lost or reordered: guessing
-///     would hide a different problem);
-///   - no set of duplicate candidates adds up to exactly the excess.
+/// The declared offsets are deliberately NOT used: a first version required them to be contiguous
+/// and silently did nothing on real captures (their exact pattern had never been observed). Safety
+/// now rests on two independent checks instead: the rebuilt size must equal the announced size
+/// exactly, and the rebuilt data must pass `validate` (by default: a properly terminated JPEG).
+///
+/// Returns nil (leave the data as received) when there is no excess (identical consecutive chunks
+/// are then legitimate image data), when no set of duplicate candidates adds up to the excess, or
+/// when the result fails validation.
 ///
 /// - Parameters:
 ///   - chunks: PHOTO_TRANS chunks in arrival order (declared offset, payload).
 ///   - announcedSize: total JPEG size from PHOTO_START.
-func rebuildPhotoDroppingDuplicateChunks(chunks: [(offset: Int, data: [UInt8])], announcedSize: Int) -> RepairedPhoto? {
+///   - validate: final sanity check on the rebuilt bytes.
+func rebuildPhotoDroppingDuplicateChunks(
+    chunks: [(offset: Int, data: [UInt8])], announcedSize: Int,
+    validate: (Data) -> Bool = jpegIsTerminated
+) -> RepairedPhoto? {
     guard !chunks.isEmpty else { return nil }
-    var running = 0
-    for chunk in chunks {
-        guard chunk.offset == running else { return nil }   // gap, overlap or reordering
-        running += chunk.data.count
-    }
-    let excess = running - announcedSize
+    let total = chunks.reduce(0) { $0 + $1.data.count }
+    let excess = total - announcedSize
     guard excess > 0 else { return nil }
 
     // Chunks identical to their predecessor are the only candidates for removal.
@@ -258,7 +265,7 @@ func rebuildPhotoDroppingDuplicateChunks(chunks: [(offset: Int, data: [UInt8])],
 
     var rebuilt = Data(capacity: announcedSize)
     for (index, chunk) in chunks.enumerated() where !drop.contains(index) { rebuilt.append(contentsOf: chunk.data) }
-    guard rebuilt.count == announcedSize else { return nil }
+    guard rebuilt.count == announcedSize, validate(rebuilt) else { return nil }
     return RepairedPhoto(data: rebuilt, removedChunks: drop.count)
 }
 
@@ -469,6 +476,9 @@ extension BleProbe {
         var jpeg: Data?
         /// Chunks the glasses re-sent that were removed to restore the announced size.
         var duplicateChunksRemoved = 0
+        /// One line per received chunk: index, declared offset, payload length, first 4 payload bytes.
+        /// Written to a file when an anomaly remains, so a pattern the repair did not expect can be seen.
+        var chunkTrace = ""
     }
 
     /// Takes one high-quality photo and times each phase of the BLE preview transfer.
@@ -517,6 +527,9 @@ extension BleProbe {
         timing.announcedBytes = expectedPhotoSize
         timing.complete = photoTransferComplete
         timing.duplicateChunksRemoved = photoDuplicateChunksRemoved
+        timing.chunkTrace = photoChunks.enumerated().map { index, chunk in
+            "\(index) offset=\(chunk.offset) length=\(chunk.data.count) head=\(chunk.data.prefix(4).map { String(format: "%02x", $0) }.joined())"
+        }.joined(separator: "\n")
         if timing.complete, let dims = jpegDimensions(photoBuffer) {
             timing.width = dims.width
             timing.height = dims.height
@@ -568,6 +581,18 @@ extension BleProbe {
     // MARK: Glasses Wi-Fi AP helpers (shared by the Wi-Fi and RTSP probes)
 
     static let glassesBaseURL = "http://192.168.169.1/"
+
+    /// Date encoded in a glasses file name such as `EVENT/20261129181037739.jpg`
+    /// (yyyyMMddHHmmss + milliseconds, in the glasses' local clock, read here in this Mac's time zone).
+    func glassesFileDate(_ name: String) -> Date? {
+        let base = (name as NSString).lastPathComponent
+        let digits = base.prefix(14)
+        guard digits.count == 14, digits.allSatisfy({ $0.isNumber }) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMddHHmmss"
+        return formatter.date(from: String(digits))
+    }
 
     /// Opens the glasses' access point (OPEN_WIFI or APP_LIVE) and joins it with CoreWLAN.
     /// Records the three delays a product would care about: command -> SSID, join duration, and
@@ -939,7 +964,7 @@ extension BleProbe {
             if ranFor < duration - 5 {
                 report.verdict(.warn, "probe ended early after \(Int(ranFor)) s of \(Int(duration)) s")
             }
-            if report.overall == .inconclusive {
+            if !report.hasVerdicts {
                 report.verdict(.pass, "stream held \(Int(ranFor)) s, \(times.count) packets, no stall or decode error")
             }
         }
@@ -996,6 +1021,7 @@ extension BleProbe {
                     let dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("blocker_reports")
                     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                     try? jpeg.write(to: dir.appendingPathComponent("photo_ble_anomaly_\(i).jpg"))
+                    try? timing.chunkTrace.write(to: dir.appendingPathComponent("photo_ble_anomaly_\(i)_chunks.txt"), atomically: true, encoding: .utf8)
                 }
             }
             if !savedFirst, let jpeg = timing.jpeg {
@@ -1039,7 +1065,7 @@ extension BleProbe {
             if tiny {
                 report.verdict(.warn, "BLE preview is below 640×480 (\(Set(sizes).joined(separator: ", "))): thumbnail-only, too small for reliable vision-LLM answers")
             }
-            if report.overall == .inconclusive { report.verdict(.pass, "BLE photo path works within budget") }
+            if !report.hasVerdicts { report.verdict(.pass, "BLE photo path works within budget") }
         }
         return report.finish()
     }
@@ -1061,6 +1087,16 @@ extension BleProbe {
         let report = BlockerReport(probe: "photo_wifi", risk: "R3b")
         let previousSSID = CWWiFiClient.shared().interface()?.ssid()
         report.set("previousSsid", previousSSID)
+
+        // Take the photo BEFORE opening the AP. The camera cannot be triggered while the AP is up
+        // (measured: no TAKE_PHOTO ack), so this is the only order a product can use, and it stops
+        // the probe from depending on photos that happen to be stored on the glasses (an empty
+        // storage made the previous version inconclusive). This creates one photo on the glasses.
+        let bleShot = captureBlePhotoTimed()
+        let bleShotDate = Date()
+        report.set("bleCaptureBeforeAp", bleShot.complete)
+        report.note("BLE capture before opening the AP: \(bleShot.complete ? "ok (\(bleShot.bytes) bytes)" : "FAILED")")
+        try? await Task.sleep(nanoseconds: 2_000_000_000)   // let the glasses finish writing the file
 
         guard let opened = openAndJoinGlassesAp(report: report, openCommand: CMD_OPEN_WIFI,
                                                 openParam: PARAM_GET_WIFI_AP, prefix: "ap") else {
@@ -1117,7 +1153,23 @@ extension BleProbe {
             } else if let t = appeared, t > 10 {
                 report.verdict(.warn, "new file took \(String(format: "%.1f", t)) s to appear in the list")
             }
-            if target == nil { target = baseline.last(where: { $0.name.lowercased().hasSuffix(".jpg") }) }
+            // Newest JPEG by name: names are creation timestamps, and the list order is not guaranteed.
+            if target == nil {
+                target = baseline.filter { $0.name.lowercased().hasSuffix(".jpg") }.sorted { $0.name < $1.name }.last
+            }
+        }
+
+        // Photo identification: is the newest file the one just shot over BLE? File names are the
+        // glasses' own clock; comparing with the Mac's clock at the shot shows whether that clock is
+        // usable for identification (a constant offset still identifies the file if it is stable).
+        if let file = target, bleShot.complete, let fileDate = glassesFileDate(file.name) {
+            let delta = fileDate.timeIntervalSince(bleShotDate)
+            report.set("newestFileName", file.name)
+            report.set("newestFileMinusBleShotSeconds", delta)
+            report.note(String(format: "newest file %@ is stamped %+.0f s from the BLE shot (glasses clock vs this Mac)", file.name, delta))
+            if abs(delta) > 120 {
+                report.verdict(.warn, "the newest file is stamped \(Int(delta)) s away from the shot: either the glasses' clock is not synchronized (file names cannot be compared with phone time) or it is not the photo just taken; identify by listing before and after, or sync the clock")
+            }
         }
 
         // F. Download throughput (three repeats of the same file).
@@ -1162,7 +1214,7 @@ extension BleProbe {
         if opened.joinSeconds > 15 {
             report.verdict(.warn, "joining the AP took \(Int(opened.joinSeconds)) s")
         }
-        if report.overall == .inconclusive { report.verdict(.pass, "Wi-Fi photo pipeline completed within budget") }
+        if !report.hasVerdicts { report.verdict(.pass, "Wi-Fi photo pipeline completed within budget") }
         report.note("iOS prompt/background behaviour is NOT measured here — validate separately on a phone")
         return report.finish()
     }
@@ -1261,6 +1313,7 @@ extension BleProbe {
             ("buttonTriple", "BUTTON: TRIPLE press (starts an AUDIO recording), then press ONCE to stop it (creates a recording)"),
         ]
         var matrix: [String: [String: Int]] = [:]
+        var timeline: [String: [[String: Any]]] = [:]
         for step in steps {
             print("\n[gestures] NEXT: \(step.prompt)")
             // Button recordings need time for "start ... stop", so they get at least 15 s.
@@ -1273,18 +1326,26 @@ extension BleProbe {
             let token = addTap { c, value, t in
                 window.with { $0.append(TapEvent(t: t, uuid: c.uuid, bytes: [UInt8](value))) }
             }
+            let windowStart = ProcessInfo.processInfo.systemUptime
             print("[gestures] >>> GO")
             try? await Task.sleep(nanoseconds: UInt64(stepSeconds * 1_000_000_000))
             removeTap(token)
 
             var counts: [String: Int] = [:]
+            var events: [[String: Any]] = []
             for event in window.with({ $0 }) {
-                if let sig = signature(of: event) { counts[sig, default: 0] += 1 }
+                if let sig = signature(of: event) {
+                    counts[sig, default: 0] += 1
+                    // Timestamps tell a start press from a stop press (e.g. video: start ... stop).
+                    events.append(["t": (event.t - windowStart * 1.0), "signature": sig])
+                }
             }
+            timeline[step.id] = events
             matrix[step.id] = counts
             print("[gestures] \(step.id) → \(counts.isEmpty ? "(nothing observable)" : counts.map { "\($0.key)×\($0.value)" }.sorted().joined(separator: ", "))")
         }
         report.set("matrix", matrix)
+        report.set("timelineSeconds", timeline)
 
         // Analysis (pure function, unit-tested against a real field run): signatures seen in the
         // control window are noise, a lone BATTERY_PUSH is weak evidence, and swipe directions are
@@ -1554,7 +1615,7 @@ extension BleProbe {
         if recovered == nil || glitchesPhotos == nil || glitchesMic == nil {
             report.verdict(.inconclusive, "an operator answer was missing (answer y or n)")
         }
-        if report.overall == .inconclusive { report.verdict(.pass, "no audible glitch, audio recovered, BLE throughput intact") }
+        if !report.hasVerdicts { report.verdict(.pass, "no audible glitch, audio recovered, BLE throughput intact") }
         report.note("HFP/call-profile interplay and iOS routing are NOT covered by this macOS probe")
         return report.finish()
     }
@@ -1657,7 +1718,7 @@ extension BleProbe {
             }
             if let dropped = dropped, dropped > 0 { report.verdict(.warn, "\(dropped) dropped frame(s) in 15 s") }
             if bleTimeouts > 0 { report.verdict(.warn, "\(bleTimeouts) BLE query(ies) timed out while video was streaming") }
-            if report.overall == .inconclusive { report.verdict(.pass, "RTSP preview starts and sustains an adequate frame rate") }
+            if !report.hasVerdicts { report.verdict(.pass, "RTSP preview starts and sustains an adequate frame rate") }
         }
         report.note("glass-to-glass latency needs a camera pointed at a clock; it is not measured here")
         return report.finish()

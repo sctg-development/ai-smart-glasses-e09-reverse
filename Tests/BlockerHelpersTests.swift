@@ -110,9 +110,12 @@ final class BlockerHelpersTests: XCTestCase {
     }
 
     /// Pseudo-random but deterministic bytes, so no two 500-byte blocks are accidentally equal.
-    private func sampleImage(count: Int) -> [UInt8] {
+    /// With `jpeg: true` the data starts with the SOI marker and ends with EOI, like a real capture.
+    private func sampleImage(count: Int, jpeg: Bool = true) -> [UInt8] {
         var state: UInt32 = 12345
-        return (0..<count).map { _ in state = state &* 1664525 &+ 1013904223; return UInt8(truncatingIfNeeded: state >> 16) }
+        var bytes = (0..<count).map { _ in state = state &* 1664525 &+ 1013904223; return UInt8(truncatingIfNeeded: state >> 16) }
+        if jpeg, count >= 4 { bytes[0] = 0xFF; bytes[1] = 0xD8; bytes[count - 2] = 0xFF; bytes[count - 1] = 0xD9 }
+        return bytes
     }
 
     func testResentChunkIsRemovedAndTheAnnouncedSizeRestored() throws {
@@ -140,10 +143,21 @@ final class BlockerHelpersTests: XCTestCase {
         XCTAssertNil(rebuildPhotoDroppingDuplicateChunks(chunks: chunked(bytes), announcedSize: bytes.count))
     }
 
-    func testRepairRefusesWhenOffsetsAreNotContiguous() {
-        var chunks = chunked(sampleImage(count: 3000))
-        chunks.insert(chunks[2], at: 3)                                   // duplicate payload ...
-        // ... but keep the original declared offsets (a lost/reordered chunk, not a shifted stream).
+    func testRepairWorksWhateverTheDeclaredOffsetsAre() throws {
+        // The first version required contiguous declared offsets and did nothing on real captures.
+        // Offsets are now ignored: only arrival order, the announced size and the JPEG structure count.
+        let original = sampleImage(count: 3000)
+        var chunks = chunked(original)
+        chunks.insert(chunks[0], at: 1)                                   // the FIRST chunk sent twice (real case)
+        for index in chunks.indices { chunks[index].offset = index * 7 }  // arbitrary, non-contiguous offsets
+        let repaired = try XCTUnwrap(rebuildPhotoDroppingDuplicateChunks(chunks: chunks, announcedSize: 3000))
+        XCTAssertEqual(Array(repaired.data), original)
+    }
+
+    func testRepairRefusesWhenTheResultIsNotAValidJpeg() {
+        // Same size arithmetic, but the rebuilt bytes are not a terminated JPEG: do not claim a repair.
+        var chunks = chunked(sampleImage(count: 3000, jpeg: false))
+        chunks.insert(chunks[2], at: 3)
         XCTAssertNil(rebuildPhotoDroppingDuplicateChunks(chunks: chunks, announcedSize: 3000))
     }
 
