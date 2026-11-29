@@ -59,6 +59,14 @@ security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
 # whitespace is stripped first because a secret pasted from a wrapped (76-column) base64 dump, or
 # saved with CRLF line endings, is still the same certificate.
 printf '%s' "$MACOS_P12_BASE64" | tr -d ' \t\r\n' > "$WORK/p12.b64"
+# Observed in the field: the secret held the SAME base64 value twice, back to back (two '=' padding
+# characters, the first exactly at the half). Keep one copy and warn; the secret should be re-saved.
+b64="$(cat "$WORK/p12.b64")"
+half=$(( ${#b64} / 2 ))
+if (( ${#b64} % 2 == 0 && half > 0 )) && [[ "${b64:0:half}" == "${b64:half}" ]]; then
+  echo "::warning::MACOS_P12_BASE64 contains the same value twice; using one copy. Re-save the secret with a single copy."
+  printf '%s' "${b64:0:half}" > "$WORK/p12.b64"
+fi
 if ! base64 --decode < "$WORK/p12.b64" > "$WORK/cert.p12" 2>/dev/null || [[ ! -s "$WORK/cert.p12" ]]; then
   # Report only non-sensitive facts about the secret so that a wrong value can be diagnosed from the
   # job log: a valid .p12 in base64 starts with "MII" (ASN.1 SEQUENCE); "TUlJ" means it was
