@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Signs a macOS executable in CI with a Developer ID certificate imported into a throw-away keychain.
+#
+# Usage:   Scripts/ci-codesign.sh <path-to-executable>
+# Inputs (environment variables, normally GitHub Actions secrets — never echoed by this script):
+#   MACOS_CODESIGN_IDENTITY  certificate common name, e.g. "Developer ID Application: Name (TEAMID)"
+#   MACOS_P12_BASE64         the .p12 export of certificate + private key, base64-encoded
+#   MACOS_P12_PASSWORD       the .p12 password
+# Optional:
+#   CODESIGN_TIMESTAMP_ARGS  defaults to "--timestamp" (Apple's secure timestamp service, required
+#                            for notarization); tests may set it to "--timestamp=none" when offline.
+#
+# Behaviour:
+#   - none of the three variables set  -> prints a warning and exits 0 (forks and pull requests
+#     have no access to secrets; the binary is then simply left unsigned);
+#   - only some of them set            -> exits 1 (a half-configured signing setup is a mistake that
+#     should fail the release rather than silently publish an unsigned binary);
+#   - all set                          -> signs with the hardened runtime and verifies the result.
+#
+# Why a temporary keychain: the runner's login keychain is interactive and may prompt for a
+# password; a fresh keychain with a random password is unlocked non-interactively and deleted on
+# exit (also on failure), so the private key never outlives the job.
+set -euo pipefail
+
+BINARY="${1:?usage: ci-codesign.sh <executable>}"
+[[ -f "$BINARY" ]] || { echo "::error::file not found: $BINARY" >&2; exit 1; }
+
+set_count=0
+for name in MACOS_CODESIGN_IDENTITY MACOS_P12_BASE64 MACOS_P12_PASSWORD; do
+  [[ -n "${!name:-}" ]] && set_count=$((set_count + 1))
+done
+if (( set_count == 0 )); then
+  echo "::warning::No macOS signing secrets available — leaving $BINARY unsigned."
+  exit 0
+elif (( set_count < 3 )); then
+  echo "::error::Incomplete signing configuration: MACOS_CODESIGN_IDENTITY, MACOS_P12_BASE64 and MACOS_P12_PASSWORD must all be set." >&2
+  exit 1
+fi
+
+WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/codesign.XXXXXX")"
+KEYCHAIN="$WORK/signing.keychain-db"
+KEYCHAIN_PASSWORD="$(uuidgen)"
+ORIGINAL_KEYCHAINS="$(security list-keychains -d user | tr -d '"' | tr -s ' \n' ' ')"
+
+cleanup() {
+  # Restore the previous keychain search list, then drop the temporary keychain and the key file.
+  # shellcheck disable=SC2086  # the list is intentionally word-split into separate arguments
+  security list-keychains -d user -s $ORIGINAL_KEYCHAINS >/dev/null 2>&1 || true
+  security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+security set-keychain-settings -lut 3600 "$KEYCHAIN"          # stay unlocked for 1 hour at most
+security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+
+# Decode the certificate; printf avoids echo's escape handling and keeps the secret out of argv.
+printf '%s' "$MACOS_P12_BASE64" | base64 --decode > "$WORK/cert.p12"
+security import "$WORK/cert.p12" -k "$KEYCHAIN" -P "$MACOS_P12_PASSWORD" \
+  -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+
+# Allow codesign to use the private key without a GUI prompt (otherwise the job hangs).
+security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+
+# Make the temporary keychain visible to codesign, ahead of the existing ones.
+# shellcheck disable=SC2086
+security list-keychains -d user -s "$KEYCHAIN" $ORIGINAL_KEYCHAINS >/dev/null
+
+echo "Signing $BINARY"
+# --options runtime: hardened runtime, required for notarization and harmless for this tool.
+# shellcheck disable=SC2086  # CODESIGN_TIMESTAMP_ARGS is intentionally word-split
+codesign --force --options runtime ${CODESIGN_TIMESTAMP_ARGS:---timestamp} \
+  --keychain "$KEYCHAIN" --sign "$MACOS_CODESIGN_IDENTITY" "$BINARY"
+
+# Fail the job if the signature is not valid, then show who signed (no secret in this output).
+codesign --verify --strict --verbose=2 "$BINARY"
+codesign -dv --verbose=2 "$BINARY" 2>&1 | grep -E "^(Identifier|Format|Authority|TeamIdentifier|Timestamp|flags)" || true

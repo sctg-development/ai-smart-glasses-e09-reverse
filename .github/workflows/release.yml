@@ -20,6 +20,15 @@ jobs:
       - name: Build (Release)
         run: swift build -c release
 
+      # Secrets are exposed to this single step only. Without them (forks) the binary stays
+      # unsigned with a warning; with only some of them the step fails on purpose.
+      - name: Code sign (Developer ID, hardened runtime)
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+        run: Scripts/ci-codesign.sh .build/release/e09_reverse
+
       - name: Create archive
         run: |
           ARCHIVE_NAME="e09_reverse-arm64.zip"
@@ -44,6 +53,15 @@ jobs:
 
       - name: Build (Release)
         run: swift build -c release
+
+      # Secrets are exposed to this single step only. Without them (forks) the binary stays
+      # unsigned with a warning; with only some of them the step fails on purpose.
+      - name: Code sign (Developer ID, hardened runtime)
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+        run: Scripts/ci-codesign.sh .build/release/e09_reverse
 
       - name: Create archive
         run: |
