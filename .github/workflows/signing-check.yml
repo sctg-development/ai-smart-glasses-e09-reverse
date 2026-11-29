@@ -34,4 +34,4 @@ jobs:
           cp /bin/echo "$RUNNER_TEMP/dummy"
           Scripts/ci-codesign.sh "$RUNNER_TEMP/dummy"
           # Fail if the script merely skipped signing because the secrets were missing.
-          codesign -dv "$RUNNER_TEMP/dummy" 2>&1 | grep -q "Authority=" || { echo "::error::dummy binary was not signed"; exit 1; }
+          codesign -dvv "$RUNNER_TEMP/dummy" 2>&1 | grep -q "Authority=" || { echo "::error::dummy binary was not signed"; exit 1; }
