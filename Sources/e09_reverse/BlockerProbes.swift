@@ -1183,6 +1183,9 @@ extension BleProbe {
         case CMD_TAKE_PHOTO: return "TAKE_PHOTO_ACK"
         case 0x42: return "THUMBNAIL_COUNT_PUSH"
         case 0x53: return "BATTERY_PUSH"
+        case CMD_RECORD_AUDIO: return "RECORD_AUDIO_EVENT"
+        case 0x23: return "RECORD_VIDEO_EVENT"
+        case 0x24: return "STOP_RECORD_EVENT"
         case CMD_GESTURE_SWIPE_FRONT, CMD_GESTURE_SWIPE_BACK, CMD_GESTURE_CLICK,
              CMD_GESTURE_DOUBLE_CLICK, CMD_GESTURE_TRIPLE_CLICK, CMD_GESTURE_RECOVER:
             return String(format: "GESTURE_CONFIG_0x%02X (unexpected live event)", frame.cmd)
@@ -1248,11 +1251,21 @@ extension BleProbe {
             ("nod", "NOD your head 3 times while wearing the glasses"),
             ("shake", "SHAKE your head 3 times while wearing the glasses"),
             ("wearToggle", "TAKE the glasses OFF, wait 2 s, PUT them back ON"),
+            // The physical button on the right arm (distinct from the touch surface). Per the owner:
+            // one press = photo (shutter sound), double press = start/stop VIDEO recording, triple
+            // press = start/stop AUDIO recording. These create media on the glasses (this tool never
+            // deletes it); type 's' to skip them. Long press is deliberately NOT tested: it powers
+            // the glasses on and may power them off.
+            ("buttonShort", "BUTTON on the right arm: press ONCE (takes a photo, plays a shutter sound; creates a photo)"),
+            ("buttonDouble", "BUTTON: DOUBLE press (starts a VIDEO recording), then press ONCE to stop it (creates a video)"),
+            ("buttonTriple", "BUTTON: TRIPLE press (starts an AUDIO recording), then press ONCE to stop it (creates a recording)"),
         ]
         var matrix: [String: [String: Int]] = [:]
         for step in steps {
             print("\n[gestures] NEXT: \(step.prompt)")
-            let stepSeconds = step.id == "control" ? controlSeconds : windowSeconds
+            // Button recordings need time for "start ... stop", so they get at least 15 s.
+            let stepSeconds = step.id == "control" ? controlSeconds
+                : step.id.hasPrefix("button") ? max(windowSeconds, 15) : windowSeconds
             print("[gestures] Press Enter, then perform it within \(Int(stepSeconds)) s (type 's' + Enter to skip)...")
             if readLine()?.lowercased() == "s" { report.note("\(step.id): skipped"); continue }
 
