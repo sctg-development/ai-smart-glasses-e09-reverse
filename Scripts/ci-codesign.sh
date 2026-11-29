@@ -69,7 +69,11 @@ if ! base64 --decode < "$WORK/p12.b64" > "$WORK/cert.p12" 2>/dev/null || [[ ! -s
   hint="unknown"
   [[ "$head3" == "MII" ]] && hint="starts with MII (looks like a .p12)"
   [[ "$head3" == "TUl" ]] && hint="starts with TUl (looks base64-encoded twice)"
-  echo "::error::MACOS_P12_BASE64 is not valid base64: length $length (mod 4 = $((length % 4))), $invalid character(s) outside the base64 alphabet, $hint." >&2
+  # "=" is only legal as the last 1-2 characters. One in the middle means several base64 blobs were
+  # concatenated (e.g. two certificates saved into the same secret).
+  equals="$(tr -cd '=' < "$WORK/p12.b64" | wc -c | tr -d ' ')"
+  first_equals="$(tr -d '\n' < "$WORK/p12.b64" | awk '{ print index($0, "=") }')"
+  echo "::error::MACOS_P12_BASE64 is not valid base64: length $length (mod 4 = $((length % 4))), $invalid character(s) outside the base64 alphabet, $equals '=' character(s) (first at position $first_equals of $length), $hint." >&2
   exit 1
 fi
 # A .p12 is binary (DER); if the decoded bytes still read "MII" in ASCII, the secret was

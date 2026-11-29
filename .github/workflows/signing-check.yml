@@ -20,6 +20,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Show which base64 the runner uses
+        run: |
+          which -a base64
+          base64 --version 2>&1 | head -1 || true
+
       - name: Sign a dummy executable
         env:
           MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
