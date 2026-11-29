@@ -580,6 +580,68 @@ extension BleProbe {
 
     static let glassesBaseURL = "http://192.168.169.1/"
 
+    /// What happened after one `TAKE_PHOTO` of a given style.
+    struct PhotoStyleShot {
+        /// Wall-clock time at which the command was sent (to compare with the file names, which are
+        /// the glasses' own clock).
+        var triggeredAt = Date()
+        var ackSeconds: Double?
+        /// Seconds until the glasses pushed the thumbnail count (a new file was saved), if they did.
+        var countPushSeconds: Double?
+        var countPushPayloadHex: String?
+        /// Notifications seen on the photo characteristic (AA15), i.e. a BLE preview transfer.
+        var previewFrames = 0
+    }
+
+    /// Sends `TAKE_PHOTO` with `style` (`0x30` thumbnail/stored, `0x31` high-quality/AI) and records the
+    /// ack, the thumbnail-count push and whether a BLE preview follows.
+    ///
+    /// Why two styles matter (from the decompiled app): the home-screen button and the voice command
+    /// "take_photo" use `TAKE_PHOTO_THUMBNAIL` (0x30), the AI photo recognition uses
+    /// `TAKE_PHOTO_HIGH_QUALITY` (0x31). The BLE preview path this tool measured since the start is 0x31
+    /// and does NOT appear to save a gallery file; the physical button's short press looks like 0x30
+    /// (ack + `isTakePhoto` + count push).
+    func takePhotoStyle(_ style: UInt8, waitForCountPush: TimeInterval = 10) -> PhotoStyleShot {
+        let marks = Locked<(ack: TimeInterval?, push: TimeInterval?, hex: String?, frames: Int)>((nil, nil, nil, 0))
+        let token = addTap { characteristic, value, t in
+            if characteristic.uuid == UUID_CMD_NOTIFY, let frame = decodeCommandFrame([UInt8](value)) {
+                if frame.cmd == CMD_TAKE_PHOTO { marks.with { if $0.ack == nil { $0.ack = t } } }
+                if frame.cmd == CMD_APP_RECEIVE_THUMBNAIL_COUNT {
+                    marks.with {
+                        if $0.push == nil {
+                            $0.push = t
+                            $0.hex = frame.payload.map { String(format: "%02x", $0) }.joined()
+                        }
+                    }
+                }
+            } else if characteristic.uuid == UUID_PHOTO_NOTIFY {
+                marks.with { $0.frames += 1 }
+            }
+        }
+        var shot = PhotoStyleShot()
+        let wrote = ProcessInfo.processInfo.systemUptime
+        shot.triggeredAt = Date()
+        sendFrame(CMD_TAKE_PHOTO, [style])
+        while ProcessInfo.processInfo.systemUptime - wrote < waitForCountPush {
+            if marks.with({ $0.push }) != nil { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        Thread.sleep(forTimeInterval: 0.5)          // let trailing frames arrive
+        removeTap(token)
+        let seen = marks.with { $0 }
+        shot.ackSeconds = seen.ack.map { $0 - wrote }
+        shot.countPushSeconds = seen.push.map { $0 - wrote }
+        shot.countPushPayloadHex = seen.hex
+        shot.previewFrames = seen.frames
+        return shot
+    }
+
+    /// Thumbnail count as the glasses report it (raw payload hex; the format is not decoded yet).
+    func thumbnailCountHex() -> String? {
+        queryCommand(CMD_APP_PULL_THUMBNAIL_COUNT, payload: [0x00], expect: CMD_APP_RECEIVE_THUMBNAIL_COUNT, timeout: 3)?
+            .payload.map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Date encoded in a glasses file name such as `EVENT/20261129181037739.jpg`
     /// (yyyyMMddHHmmss + milliseconds, in the glasses' local clock, read here in this Mac's time zone).
     func glassesFileDate(_ name: String) -> Date? {
@@ -1010,6 +1072,12 @@ extension BleProbe {
             if timing.duplicateChunksRemoved > 0 {
                 duplicateChunkCaptures += 1
                 report.note("capture \(i): the glasses re-sent \(timing.duplicateChunksRemoved) chunk(s); removed, image restored to the announced size")
+                // Keep the repaired image so the repair can be checked by eye, not only by its size.
+                if let jpeg = timing.jpeg {
+                    let dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("blocker_reports")
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try? jpeg.write(to: dir.appendingPathComponent("photo_ble_repaired_\(i).jpg"))
+                }
             }
             let sizeDelta = timing.bytes - (timing.announcedBytes ?? timing.bytes)
             let wellFormed = timing.jpeg.map(jpegIsTerminated) ?? false
@@ -1087,12 +1155,19 @@ extension BleProbe {
         report.set("previousSsid", previousSSID)
 
         // Take the photo BEFORE opening the AP. The camera cannot be triggered while the AP is up
-        // (measured: no TAKE_PHOTO ack), so this is the only order a product can use, and it stops
-        // the probe from depending on photos that happen to be stored on the glasses (an empty
-        // storage made the previous version inconclusive). This creates one photo on the glasses.
-        // First put the glasses' clock right (spec §12.3, what the official app does on connect), so the
-        // file names — which are the glasses' clock — can be compared with the shot time. Measured
-        // before this: the clock was 40 minutes behind. E09_SYNC_CLOCK=0 skips it.
+        // (measured: no TAKE_PHOTO ack), so this is the only order a product can use. This creates one
+        // stored photo on the glasses.
+        //
+        // Which TAKE_PHOTO style? The earlier versions used 0x31 (the AI/preview style) and then
+        // downloaded "the newest file", which turned out to be the last photo taken with the physical
+        // BUTTON, not the BLE shot: the 0x31 preview is apparently not saved as a gallery file. The
+        // decompiled app uses 0x30 for its own "take photo", so this probe now takes BOTH, reads the
+        // thumbnail count around each, and identifies the stored photo by the count and by its
+        // timestamp. The clock is not a problem: the official app sets it on every connect (the same
+        // 0x59 frame as below) and the file names match the shutter times to the second.
+        // Send the clock like the official app does on every connect (HomeFragment: setTime(now),
+        // spec §12.3), so the file names — the glasses' clock — can be compared with the shot time.
+        // E09_SYNC_CLOCK=0 skips it.
         if ProcessInfo.processInfo.environment["E09_SYNC_CLOCK"] != "0" {
             let now = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date())
             let payload: [UInt8] = [UInt8((now.year ?? 2000) - 2000), UInt8(now.month ?? 1), UInt8(now.day ?? 1),
@@ -1103,10 +1178,24 @@ extension BleProbe {
             report.note("clock sync (TIME 0x59) sent; glasses \(ack == nil ? "did not acknowledge it" : "acknowledged it in \(String(format: "%.0f ms", (ack?.latency ?? 0) * 1000))")")
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
-        let bleShot = captureBlePhotoTimed()
-        let bleShotDate = Date()
-        report.set("bleCaptureBeforeAp", bleShot.complete)
-        report.note("BLE capture before opening the AP: \(bleShot.complete ? "ok (\(bleShot.bytes) bytes)" : "FAILED")")
+        let countBefore = thumbnailCountHex()
+        let aiShot = captureBlePhotoTimed()                       // 0x31: BLE preview (AI style)
+        let countAfterAi = thumbnailCountHex()
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        let storedShot = takePhotoStyle(PARAM_TAKE_PHOTO_THUMBNAIL) // 0x30: the style the app/button use
+        let countAfterStored = thumbnailCountHex()
+        let bleShotDate = storedShot.triggeredAt
+        report.set("thumbnailCountHex", ["before": countBefore, "afterStyle0x31": countAfterAi, "afterStyle0x30": countAfterStored])
+        report.set("style0x31PreviewOk", aiShot.complete)
+        report.set("style0x30AckSeconds", storedShot.ackSeconds)
+        report.set("style0x30CountPushSeconds", storedShot.countPushSeconds)
+        report.set("style0x30CountPushPayloadHex", storedShot.countPushPayloadHex)
+        report.set("style0x30PreviewFrames", storedShot.previewFrames)
+        report.note("0x31 (AI/preview) shot: \(aiShot.complete ? "preview \(aiShot.bytes) bytes" : "no preview"); thumbnail count \(countBefore ?? "?") → \(countAfterAi ?? "?")")
+        report.note("0x30 (stored) shot: ack \(storedShot.ackSeconds.map { String(format: "%.2f s", $0) } ?? "none"), count push \(storedShot.countPushSeconds.map { String(format: "%.2f s", $0) } ?? "none"), BLE preview frames \(storedShot.previewFrames); thumbnail count → \(countAfterStored ?? "?")")
+        if storedShot.ackSeconds == nil {
+            report.verdict(.warn, "TAKE_PHOTO 0x30 got no ack: the stored-photo style could not be tested")
+        }
         try? await Task.sleep(nanoseconds: 2_000_000_000)   // let the glasses finish writing the file
 
         guard let opened = openAndJoinGlassesAp(report: report, openCommand: CMD_OPEN_WIFI,
@@ -1173,15 +1262,16 @@ extension BleProbe {
         // Photo identification: is the newest file the one just shot over BLE? File names are the
         // glasses' own clock; comparing with the Mac's clock at the shot shows whether that clock is
         // usable for identification (a constant offset still identifies the file if it is stable).
-        if let file = target, bleShot.complete, let fileDate = glassesFileDate(file.name) {
+        if let file = target, storedShot.ackSeconds != nil, let fileDate = glassesFileDate(file.name) {
+            // The file is created at the shutter, i.e. within a couple of seconds after the trigger.
             let delta = fileDate.timeIntervalSince(bleShotDate)
             report.set("newestFileName", file.name)
-            report.set("newestFileMinusBleShotSeconds", delta)
-            report.note(String(format: "newest file %@ is stamped %+.0f s from the BLE shot (glasses clock vs this Mac)", file.name, delta))
-            if abs(delta) > 120 {
-                report.verdict(.warn, "the newest file is stamped \(Int(delta)) s away from the shot: either the glasses' clock is not synchronized (file names cannot be compared with phone time) or it is not the photo just taken; identify by listing before and after, or sync the clock")
+            report.set("newestFileMinusStoredShotSeconds", delta)
+            report.note(String(format: "newest file %@ is stamped %+.1f s from the 0x30 shot trigger (glasses clock vs this Mac)", file.name, delta))
+            if delta >= -5 && delta <= 20 {
+                report.note("the newest file was created right after the 0x30 shot: it is the photo just taken")
             } else {
-                report.note("the newest file is within \(Int(abs(delta))) s of the shot: with the clock synchronized, the newest file by timestamp identifies the photo just taken")
+                report.verdict(.warn, "the newest file is stamped \(Int(delta)) s from the 0x30 shot: it is probably NOT the photo just taken (an older photo, e.g. one taken with the button), so the download below is not the shot")
             }
         }
 

@@ -39,6 +39,11 @@ public let CMD_GET_CAPACITY: UInt8 = 0x16
 public let CMD_VOICE_COMMAND: UInt8 = 0x06
 public let CMD_RECORD_AUDIO: UInt8 = 0x34
 public let CMD_TAKE_PHOTO: UInt8 = 0x22
+
+/// Asks for the number of stored thumbnails (param 0x00); the answer arrives as 0x42, which the glasses
+/// also push by themselves whenever a new photo/video/audio file is saved.
+public let CMD_APP_PULL_THUMBNAIL_COUNT: UInt8 = 0x40
+public let CMD_APP_RECEIVE_THUMBNAIL_COUNT: UInt8 = 0x42
 public let CMD_GET_DEVICE_INFO: UInt8 = 0x55
 public let CMD_CUSTOMER_PID_VID: UInt8 = 0x64
 public let CMD_GET_SUPPORT_FUNCTION: UInt8 = 0x95
