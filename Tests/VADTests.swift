@@ -634,85 +634,35 @@ class VADTests: XCTestCase {
         }
     }
     
-    // MARK: - Mistral AI STT Integration Test
-    
-    /// Test that sends the passiveWakeWordListen.ogg file to Mistral AI STT when
-    /// MISTRAL_API_KEY and MISTRAL_LANGUAGE environment variables are provided.
-    /// This validates that the recorded audio can be properly transcribed.
+    // MARK: - Cloud STT Integration Test
+
+    /// Sends passiveWakeWordListen.ogg to the configured speech-to-text providers (Cohere,
+    /// Gemini or Mistral — see AIProviders.swift) and checks that some text comes back. Skipped
+    /// when no STT key is configured or the sample file is not present.
     ///
-    /// To run this test:
-    ///   MISTRAL_API_KEY="your-api-key" MISTRAL_LANGUAGE="fr" swift test --filter VADTests.testValidatePassiveWakeWordListen
-    func testValidatePassiveWakeWordListen() async {
-        // Check if required environment variables are present
-        guard let apiKey = ProcessInfo.processInfo.environment["MISTRAL_API_KEY"], !apiKey.isEmpty else {
-            print("⚠️  MISTRAL_API_KEY not set, skipping Mistral AI STT test")
-            return
-        }
-        
-        guard let language = ProcessInfo.processInfo.environment["MISTRAL_LANGUAGE"], !language.isEmpty else {
-            print("⚠️  MISTRAL_LANGUAGE not set, skipping Mistral AI STT test")
-            return
-        }
-        
-        print("🔑 MISTRAL_API_KEY and MISTRAL_LANGUAGE found, running STT test...")
-        
+    /// To run it:
+    ///   COHERE_API_KEYS="key1,key2" swift test --filter VADTests.testValidatePassiveWakeWordListen
+    func testValidatePassiveWakeWordListen() async throws {
+        let ai = AIServices()
+        try XCTSkipUnless(ai.isAvailable(.stt), "no STT provider key configured (COHERE_API_KEYS, GEMINI_API_KEYS, MISTRAL_API_KEYS)")
+
         // Find the passiveWakeWordListen.ogg file
         let testBundle = Bundle(for: type(of: self))
         let oggURL: URL
-        
         if let bundled = testBundle.url(forResource: "passiveWakeWordListen", withExtension: "ogg") {
             oggURL = bundled
         } else {
             let resourcesPath = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
                 .appendingPathComponent("Resources")
                 .appendingPathComponent("passiveWakeWordListen.ogg")
-            guard FileManager.default.fileExists(atPath: resourcesPath.path) else {
-                print("❌ passiveWakeWordListen.ogg not found")
-                return
-            }
+            try XCTSkipUnless(FileManager.default.fileExists(atPath: resourcesPath.path), "passiveWakeWordListen.ogg not found")
             oggURL = resourcesPath
         }
-        
-        do {
-            // Read the OGG file
-            let oggData = try Data(contentsOf: oggURL)
-            print("📄 Found passiveWakeWordListen.ogg (\(oggData.count) bytes)")
-            
-            // Initialize Mistral AI with the provided API key and language
-            // Using the correct STT model: voxtral-mini-latest
-            let sttModel = "voxtral-mini-latest"
-            let config = MistralAI.Config(
-                apiKey: apiKey,
-                sttLanguage: language,
-                sttModel: sttModel
-            )
-            let mistral = try MistralAI(config: config)
-            
-            print("🎤 Sending to Mistral AI STT (language: \(language), model: \(sttModel))...")
-            
-            // Send the OGG file to Mistral AI for transcription
-            let transcribedText = try await mistral.transcribe(
-                audioData: oggData,
-                fileName: "passiveWakeWordListen.ogg",
-                language: language,
-                model: sttModel
-            )
-            
-            print("✅ STT Result: \(transcribedText)")
-            print("📝 Recognized text from passiveWakeWordListen.ogg:")
-            print("   '\(transcribedText)'")
-            
-            // Assert that we got some transcription result
-            XCTAssertFalse(transcribedText.isEmpty, "Transcribed text should not be empty")
-            
-        } catch MistralAI.MistralError.invalidAPIKey {
-            print("❌ Invalid Mistral AI API key")
-        } catch MistralAI.MistralError.serverError(let statusCode, let message) {
-            print("❌ Mistral AI server error: \(statusCode) - \(message)")
-        } catch MistralAI.MistralError.networkError(let error) {
-            print("❌ Network error: \(error.localizedDescription)")
-        } catch {
-            print("❌ Error during STT: \(error.localizedDescription)")
-        }
+
+        let oggData = try Data(contentsOf: oggURL)
+        print("📄 Found passiveWakeWordListen.ogg (\(oggData.count) bytes); STT routing:\n\(ai.configurationSummary)")
+        let transcribedText = try await ai.transcribe(audioData: oggData, fileName: "passiveWakeWordListen.ogg")
+        print("✅ STT Result: '\(transcribedText)'")
+        XCTAssertFalse(transcribedText.isEmpty, "Transcribed text should not be empty")
     }
 }

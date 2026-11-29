@@ -103,7 +103,7 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     var isCapturingGestures = false
     var gestureFramesSeen: [(commandId: UInt8, payload: [UInt8])] = []
 
-    // Set by finishAudioCapture() when MISTRAL_API_KEY/MISTRAL_LANGUAGE are configured and
+    // Set by finishAudioCapture() when an STT provider key (see AIProviders.swift) is configured and
     // transcription succeeds — read back by validateHiLumaDemo() after an adaptive capture.
     // Reset to nil at the top of every finishAudioCapture() call so a stale transcript from a
     // PREVIOUS capture never leaks into a run where STT was skipped or failed this time.
@@ -204,7 +204,7 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         ("validateTakePhotoSizeConsistency", "Photo size consistency", "Verify PHOTO_START size delta is constant across captures"),
 
         // --- "Hi Luma" end-to-end demo (Mistral AI) ---
-        ("validateHiLumaDemo", "Hi Luma demo (Mistral AI)", "Real wake word -> Mistral STT -> chat/tool routing -> photo/time/vision -> Mistral TTS playback (requires MISTRAL_API_KEY)"),
+        ("validateHiLumaDemo", "Hi Luma demo (cloud AI)", "Real wake word -> STT -> chat/tool routing -> photo/time/vision -> TTS playback (requires API keys for STT, chat, vision and TTS providers; see README)"),
     ] + BleProbe.blockerTests
 
     /// Opt-in probes (BlockerProbes.swift) are long-running and/or interactive, so a plain
@@ -953,36 +953,18 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             print("[\(label)] Received \(audioPackets.count) audio packets, but failed to save: \(error.localizedDescription)")
         }
 
-        // Perform STT using MistralAI whenever an API key is configured. MISTRAL_LANGUAGE is
-        // optional — defaults to "fr" (matching MistralAI.Config's own default) so that just
-        // setting MISTRAL_API_KEY is enough to enable transcription.
-        if let apiKey = ProcessInfo.processInfo.environment["MISTRAL_API_KEY"], !apiKey.isEmpty {
-            let language = ProcessInfo.processInfo.environment["MISTRAL_LANGUAGE"] ?? "fr"
+        // Transcribe whenever at least one STT provider has a key (COHERE_API_KEYS,
+        // GEMINI_API_KEYS, MISTRAL_API_KEYS, or the singular *_API_KEY variants). Keys and
+        // providers fail over automatically — see AIServices. The language defaults to "fr"
+        // (E09_LANGUAGE, or MISTRAL_LANGUAGE for backward compatibility).
+        let ai = AIServices()
+        if ai.isAvailable(.stt) {
             do {
-                let config = MistralAI.Config(
-                    apiKey: apiKey,
-                    sttLanguage: language,
-                    sttModel: "voxtral-mini-latest"
-                )
-                let mistral = try MistralAI(config: config)
-                
-                // Transcribe the captured audio
-                let transcribedText = try await mistral.transcribe(
-                    audioData: oggData,
-                    fileName: "\(label)_\(timestamp).ogg",
-                    language: language,
-                    model: "voxtral-mini-latest"
-                )
-                
+                let transcribedText = try await ai.transcribe(
+                    audioData: oggData, fileName: "\(label)_\(timestamp).ogg")
                 // Print only the STT result
                 print(transcribedText)
                 lastTranscribedText = transcribedText
-            } catch MistralAI.MistralError.invalidAPIKey {
-                print("❌ Invalid Mistral AI API key")
-            } catch MistralAI.MistralError.serverError(let statusCode, let message) {
-                print("❌ Mistral AI server error: \(statusCode) - \(message)")
-            } catch MistralAI.MistralError.networkError(let error) {
-                print("❌ Network error: \(error.localizedDescription)")
             } catch {
                 print("❌ Error during STT: \(error.localizedDescription)")
             }

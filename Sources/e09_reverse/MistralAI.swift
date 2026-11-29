@@ -34,7 +34,7 @@ import Foundation
 /// - Voices: `/v1/audio/voices` - Get available voices
 ///
 /// **Security Note**: The API key is NOT stored in the code. It must be provided
-/// at initialization or via environment variable `MISTRAL_API_KEY`.
+/// at initialization or via `MISTRAL_API_KEYS` (comma-separated, wins) / `MISTRAL_API_KEY`.
 ///
 /// Usage:
 /// ```swift
@@ -83,7 +83,11 @@ public class MistralAI {
         ) {
             if let apiKey = apiKey {
                 self.apiKey = apiKey
-            } else if let envKey = ProcessInfo.processInfo.environment["MISTRAL_API_KEY"] {
+            } else if let envKey = APIKeyPool(keys: APIKeyPool.resolveKeys(
+                plural: "MISTRAL_API_KEYS", singular: "MISTRAL_API_KEY")).firstKey {
+                // MISTRAL_API_KEYS (comma-separated) wins over MISTRAL_API_KEY; the keys are
+                // shuffled, so a different key may be picked on each run. For automatic failover
+                // across all keys use AIServices instead of this single-key client.
                 self.apiKey = envKey
             } else {
                 self.apiKey = ""

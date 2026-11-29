@@ -286,79 +286,8 @@ class MistralAITests: XCTestCase {
             }
         }
     }
-    
-    // MARK: - Combined TTS and STT Test
-    
-    func testCombinedTTSAndSTT() {
-        let ttsExpectation = expectation(description: "TTS should complete")
-        let sttExpectation = expectation(description: "STT should complete")
-        
-        Task {
-            do {
-                // Utiliser la clé API depuis l'environnement
-                guard let apiKey = ProcessInfo.processInfo.environment["MISTRAL_API_KEY"] else {
-                    XCTFail("MISTRAL_API_KEY environment variable not set")
-                    return
-                }
-                
-                let mistral = try MistralAI(apiKey: apiKey)
-                
-                // Texte à synthétiser en français
-                let textToSynthesize = "Bonjour, je suis une paire de lunettes connectées. Je peux t'aider dans tes tâches quotidiennes."
-                
-                // Synthétiser le texte en audio. synthesize() already returns the decoded raw
-                // audio bytes — the API's 200 response is JSON with a base64 "audio_data" field
-                // (not raw audio directly in the HTTP body), and MistralAI.synthesize() decodes
-                // that internally, so no JSON/base64 handling is needed here.
-                let audioData = try await mistral.synthesize(
-                    text: textToSynthesize
-                )
 
-                print("TTS succeeded: Audio data generated with \(audioData.count) bytes")
-                ttsExpectation.fulfill()
-                
-                // Vérifier que les données audio ne sont pas vides
-                XCTAssertFalse(audioData.isEmpty, "Audio data should not be empty")
-                
-                // Sauvegarder les données audio dans un fichier temporaire pour vérification
-                let tempAudioFileURL = FileManager.default.temporaryDirectory.appendingPathComponent("test_audio.mp3")
-                try audioData.write(to: tempAudioFileURL)
-                print("Audio data saved to: \(tempAudioFileURL.path)")
-                
-                // Vérifier que le fichier audio existe
-                XCTAssertTrue(FileManager.default.fileExists(atPath: tempAudioFileURL.path), "Audio file should exist")
-                
-                // Lire le fichier audio pour vérification
-                let fileData = try Data(contentsOf: tempAudioFileURL)
-                XCTAssertEqual(fileData.count, audioData.count, "File data should match audio data")
-                
-                // Transcrire les données audio générées
-                let transcription = try await mistral.transcribe(
-                    audioData: fileData,
-                    fileName: "test_audio.mp3",
-                    language: "fr",
-                    model: "voxtral-mini-latest"
-                )
-                
-                print("STT succeeded: Transcription is \(transcription)")
-                
-                // Vérifier que la transcription est approximativement cohérente avec le texte original
-                let originalWords = textToSynthesize.lowercased().components(separatedBy: .whitespacesAndNewlines)
-                let transcribedWords = transcription.lowercased().components(separatedBy: .whitespacesAndNewlines)
-                
-                // Calculer le taux de correspondance (au moins 50% des mots doivent correspondre)
-                let matchingWords = zip(originalWords, transcribedWords).filter { $0 == $1 }.count
-                let matchPercentage = Double(matchingWords) / Double(originalWords.count)
-                
-                XCTAssertGreaterThanOrEqual(matchPercentage, 0.5, "Transcription should be at least 50% accurate")
-                
-                sttExpectation.fulfill()
-                
-            } catch {
-                XCTFail("Test failed with error: \(error.localizedDescription)")
-            }
-        }
-        
-        waitForExpectations(timeout: 60, handler: nil)
-    }
+    // The former `testCombinedTTSAndSTT` (Mistral-only round trip) moved to AIProvidersTests as
+    // `testLiveTTSThenSTTRoundTrip`: it now runs on whichever providers have keys, because
+    // Mistral's free tier no longer serves inference (HTTP 402).
 }

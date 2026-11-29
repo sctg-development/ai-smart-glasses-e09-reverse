@@ -20,8 +20,9 @@ swap out — and it's the main reason this project exists: to show that the same
 capabilities (wake word, live microphone streaming, photo capture, spoken replies) can just as
 well be driven by an AI backend **you** choose, with **your own** API key, and full visibility
 into every request being made on your behalf. The `validateHiLumaDemo` test demonstrates exactly
-that using Mistral AI as one concrete, easy-to-swap-in example — nothing about this project is
-tied to any particular AI vendor.
+through a small provider layer (Cohere, Gemini, OpenRouter and Mistral are wired in, with
+automatic key and provider failover) — nothing about this project is tied to any particular AI
+vendor.
 
 The tool was built by capturing and probing real BLE traffic against physical hardware — no
 firmware or companion-app internals are included in this repository. It serves two purposes:
@@ -69,10 +70,10 @@ firmware or companion-app internals are included in this repository. It serves t
   *System Settings → Privacy & Security → Bluetooth*
 - The glasses, powered on and advertising (their BLE name must contain the target substring,
   `E09` by default)
-- Optional: a [Mistral AI](https://mistral.ai) API key, only needed for the speech-to-text,
-  text-generation, vision, and text-to-speech features (STT/chat/vision/TTS) — every purely BLE
-   - **How to get a free Mistral AI key**: Visit [https://mistral.ai](https://mistral.ai), create a free account, then navigate to the "API Keys" section in your dashboard to generate a new API key. The free tier provides a limited number of monthly calls, which is sufficient for testing the speech-to-text, text-generation, and text-to-speech features in the Hi Luma demo. Keep your key secure and regenerate it from the same dashboard if needed.
-  test works without it
+- Optional: API keys for at least one provider per AI capability, only needed for speech-to-text,
+  text generation, vision and text-to-speech (STT/chat/vision/TTS) — every purely BLE test works
+  without them. See [AI providers and API keys](#ai-providers-and-api-keys) for what each provider
+  covers and how to configure several keys per provider.
 
 ### Dependencies
 
@@ -212,7 +213,8 @@ Sources/e09_reverse/
 │                                notification routing, the adaptive audio-capture state machine
 ├── HiLumaDemo.swift            The end-to-end voice-assistant demo (wake word → STT → tool
 │                                routing → photo/vision/time → TTS)
-├── MistralAI.swift             Minimal Mistral AI client: STT, TTS, and chat/vision completions
+├── AIProviders.swift           Multi-provider AI layer: key pools with failover, STT/TTS/chat/vision routing
+├── MistralAI.swift             Minimal Mistral AI client (used as one of the providers)
 │                                with tool-calling support
 ├── OpusDecoder.swift            Opus → PCM decoding (feeds the VAD)
 ├── OggOpusMuxerDemuxer.swift    Builds/parses valid Ogg-Opus container files from raw BLE
@@ -222,7 +224,7 @@ Sources/e09_reverse/
 ├── ONNXSileroVAD.swift           Silero-VAD backend using ONNX Runtime (fallback)
 └── Resources/                    Bundled Silero-VAD model files (.mlmodelc + .onnx)
 
-Tests/            XCTest unit tests for the VAD and MistralAI module
+Tests/            XCTest unit tests for the VAD, MistralAI and multi-provider modules
 ```
 
 **Design principles used throughout:**
@@ -364,10 +366,10 @@ part is what gets printed/logged, not a strict pass/fail.
 
 | Test | What it demonstrates |
 |------|----------------------|
-| `validateAudioRecording` | Starts/stops a **local** voice-memo recording via `RECORD_AUDIO`. This is a local-storage toggle, not a BLE audio stream — expect no live microphone packets from this test alone. If `MISTRAL_API_KEY` is set, any audio that *is* captured is automatically transcribed. |
+| `validateAudioRecording` | Starts/stops a **local** voice-memo recording via `RECORD_AUDIO`. This is a local-storage toggle, not a BLE audio stream — expect no live microphone packets from this test alone. If an STT provider key is set, any audio that *is* captured is automatically transcribed. |
 | `probeStartVoiceRecognition` | Sends `APP_START_VOICE_RECOGNITION` and listens for a fixed window before explicitly sending `APP_STOP_VOICE_RECOGNITION`. Demonstrates that this stream is fully app-controlled: it does not end on its own, so a paired stop command is required. |
 | `probeDevicePhotoRecognition` | Sends `DEVICE_PHOTO_RECOGNITION` and listens adaptively (stopping on whichever comes first: a genuine end-of-stream marker, VAD-detected silence, or a safety-net timeout). Demonstrates that this command — nominally a glasses→app notification — reliably triggers the same wake-word-style notification **and** live microphone stream a real spoken wake word would, when written by the app instead. |
-| `validatePassiveWakeWordListen` | Sends **nothing** over BLE. Arms the same adaptive listening logic and waits for you to physically say the wake word out loud. This isolates whether the synthetic trigger above bypasses any part of the real, acoustically-triggered state machine — spoiler: it doesn't, they behave identically. Once the on-board Voice Activity Detector confirms a sustained silence after real speech, this test proactively sends `APP_STOP_VOICE_RECOGNITION` to test whether an explicit stop command can end a stream that started from a genuine spoken wake word. If `MISTRAL_API_KEY` is set, the captured utterance is transcribed automatically. |
+| `validatePassiveWakeWordListen` | Sends **nothing** over BLE. Arms the same adaptive listening logic and waits for you to physically say the wake word out loud. This isolates whether the synthetic trigger above bypasses any part of the real, acoustically-triggered state machine — spoiler: it doesn't, they behave identically. Once the on-board Voice Activity Detector confirms a sustained silence after real speech, this test proactively sends `APP_STOP_VOICE_RECOGNITION` to test whether an explicit stop command can end a stream that started from a genuine spoken wake word. If an STT provider key is set, the captured utterance is transcribed automatically. |
 | `probeCancelVoiceRecognitionDuringStream` | Triggers a stream via `DEVICE_PHOTO_RECOGNITION`, waits a few seconds, then sends `APP_CANCEL_VOICE_RECOGNITION` mid-stream and reports whether audio packets stop arriving afterward. |
 | `probeCancelAiVoiceDuringStream` | Same idea, but with `APP_CANCEL_AI_VOICE` — nominally meant to cancel the assistant's spoken reply rather than the user's own speech capture, so it may have no observable effect on the incoming microphone stream. |
 | `validateActionSyncPassiveListen` | Sends nothing; passively listens for spontaneous `ACTION_SYNC` pushes for a fixed window while you perform a sequence of suggested physical actions (tap, nod, shake, volume buttons, wear/remove), decoding and printing which state-flags each action produced. |
@@ -441,7 +443,7 @@ Limits you must keep in mind when reading a result:
 - `probeBlockerA2dpCoexistence` needs the glasses paired as a classic audio device **and** selected
   as the Mac's default output (set `E09_AUDIO_NAME` if the classic name differs from the BLE name).
 
-### "Hi Luma" AI demo (requires Mistral AI)
+### "Hi Luma" AI demo (requires AI provider keys)
 
 | Test | What it demonstrates |
 |------|----------------------|
@@ -451,8 +453,9 @@ Limits you must keep in mind when reading a result:
 
 ## The "Hi Luma" AI Demo
 
-`validateHiLumaDemo` reproduces, using [Mistral AI](https://mistral.ai) instead of any
-vendor-specific cloud backend, the kind of voice-assistant experience these glasses are designed
+`validateHiLumaDemo` reproduces, using generic cloud AI providers (see
+[AI providers and API keys](#ai-providers-and-api-keys)) instead of any vendor-specific cloud
+backend, the kind of voice-assistant experience these glasses are designed
 for:
 
 | You say | What happens |
@@ -469,8 +472,8 @@ for:
 2. **Voice Activity Detection** — captured Opus packets are decoded to PCM and fed to a bundled
    Silero-VAD model (CoreML, falling back to ONNX Runtime) in real time, so the tool knows the
    moment you stop talking instead of guessing from a fixed timeout.
-3. **Speech-to-text** — the captured utterance is sent to Mistral's audio transcription endpoint.
-4. **Intent routing** — the transcript is sent to a Mistral chat-completion model with three
+3. **Speech-to-text** — the captured utterance is sent to the first working speech-to-text provider.
+4. **Intent routing** — the transcript is sent to a chat model with three
    callable tools (`get_current_time`, `take_photo_only`, `describe_what_i_see`); the model
    decides whether to call one of them or answer directly.
 5. **Action** — `take_photo_only`/`describe_what_i_see` trigger a real `TAKE_PHOTO` capture over
@@ -485,8 +488,8 @@ selected as that output, step 6 plays through the glasses' own speaker automatic
 special code for this — it's just how macOS routes audio to whatever output device is currently
 selected.
 
-Set `MISTRAL_LANGUAGE` (e.g. `en`, `es`, `de`, `it`; defaults to `fr`) to get a localized reply
-language and a matching voice for playback.
+Set `E09_LANGUAGE` (e.g. `en`, `es`, `de`, `it`; defaults to `fr`; `MISTRAL_LANGUAGE` still works)
+to get a localized reply.
 
 ---
 
@@ -494,8 +497,12 @@ language and a matching voice for playback.
 
 | Variable | Required for | Default |
 |----------|---------------|---------|
-| `MISTRAL_API_KEY` | Automatic transcription of any captured audio, and the entire `validateHiLumaDemo` pipeline | none — STT/demo features are skipped entirely if unset |
-| `MISTRAL_LANGUAGE` | Reply language + TTS voice selection in `validateHiLumaDemo`; STT language hint elsewhere | `fr` |
+| `COHERE_API_KEYS` / `GEMINI_API_KEYS` / `OPENROUTER_API_KEYS` / `MISTRAL_API_KEYS` | Comma-separated key lists, one per provider — see [AI providers and API keys](#ai-providers-and-api-keys) | none — STT/demo features are skipped if no provider has a key |
+| `COHERE_API_KEY` / `GEMINI_API_KEY` / `OPENROUTER_API_KEY` / `MISTRAL_API_KEY` | Single-key variants, **ignored when the plural variable above is non-empty** | none |
+| `E09_LANGUAGE` (or `MISTRAL_LANGUAGE`) | Reply language and STT language hint | `fr` |
+| `E09_STT_PROVIDERS`, `E09_TTS_PROVIDERS`, `E09_CHAT_PROVIDERS`, `E09_VISION_PROVIDERS` | Force the provider order for one capability, e.g. `cohere,gemini` | automatic (see below) |
+| `E09_MODEL_<PROVIDER>_<CAPABILITY>` | Override a model, e.g. `E09_MODEL_COHERE_CHAT=command-a-03-2025` | built-in defaults |
+| `E09_AI_MAX_KEY_ATTEMPTS` | Max keys tried per provider per call before moving on | `5` |
 
 Blocker probes (see [MentraOS-integration blocker probes](#mentraos-integration-blocker-probes-opt-in)):
 
@@ -508,10 +515,37 @@ Blocker probes (see [MentraOS-integration blocker probes](#mentraos-integration-
 | `E09_UNIT_LABEL` | all blocker probes — free-text label stored in each JSON report, to compare units/firmware | none |
 
 ```bash
-export MISTRAL_API_KEY="your-key-here"
-export MISTRAL_LANGUAGE="en"   # optional
+export COHERE_API_KEYS="key1,key2"      # STT + chat + vision
+export OPENROUTER_API_KEYS="key1,key2"  # free TTS
+export GEMINI_API_KEYS="key1,key2"      # TTS/STT/chat/vision fallback
+export E09_LANGUAGE="en"                # optional
 swift run e09_reverse --test validateHiLumaDemo
 ```
+
+### AI providers and API keys
+
+Each capability is served by the first provider, in the order below, that has at least one key
+configured and answers successfully:
+
+| Capability | Order (default) | Default models |
+|------------|-----------------|----------------|
+| Speech-to-text | Cohere → Gemini → Mistral | `cohere-transcribe-03-2026`, `gemini-3.5-transcribe`, `voxtral-mini-latest` |
+| Text-to-speech | OpenRouter → Gemini → Mistral | `fish-audio/s2.1-pro-free:free`, `gemini-3.8-flash-tts`, `voxtral-mini-tts-latest` |
+| Chat + tool calling | Cohere → Gemini → OpenRouter → Mistral | `command-a-03-2025`, `gemini-flash-lite-latest`, `openrouter/free`, `mistral-small-latest` |
+| Vision | Cohere → Gemini → OpenRouter → Mistral | `command-a-vision-07-2025`, `gemini-flash-lite-latest`, `google/gemma-4-31b-it:free`, `ministral-14b-latest` |
+
+Mistral is last because its free tier no longer serves inference (every call answers HTTP 402
+`You need a subscription to access this API`); it is used as soon as it is the only provider with
+keys, e.g. with a funded account. OpenRouter has no free STT, and Cohere has no TTS.
+
+**Key lists.** `<PROVIDER>_API_KEYS` holds comma-separated keys. When it is non-empty,
+`<PROVIDER>_API_KEY` is ignored. At start-up the keys are shuffled, the first one is used, and when
+a call fails the next key is tried; a key that worked stays first for later calls. If no key of a
+provider works, the next provider is tried; if none works, the call fails with one error listing
+every provider's failure. Keys are never printed or logged — only their count.
+
+Provider quotas and free-tier terms change often: check each provider's current terms (including
+whether free-tier data may be used for training) before relying on a free key.
 
 ---
 
@@ -576,11 +610,16 @@ of this protocol yourself:
 - `validateAudioRecording` is expected to receive no live packets — see
   [Known Hardware Behavior](#known-hardware-behavior)
 
-**Mistral AI calls fail with 401/422**
-- 401: check `MISTRAL_API_KEY` is set and valid
-- 422 on `/audio/speech`: make sure you're on a version of this tool where `synthesize()` requests
-  `response_format` explicitly and decodes the JSON `audio_data` field — earlier revisions of this
-  client had both wrong (see `MistralAI.swift`'s inline comments for the exact history)
+**AI calls fail ("every provider failed for …")**
+- Run with the keys exported in the same shell; the first lines of `validateHiLumaDemo` print the
+  provider order and the number of keys per provider (never the keys themselves).
+- HTTP 402 from Mistral: the account has no API budget (the free tier no longer serves inference).
+  Use another provider, or fund the Mistral account.
+- HTTP 429 / 503 from a free tier: temporary quota or capacity limit; more keys in the same
+  `*_API_KEYS` list spread the load, and the failover moves on automatically.
+- OpenRouter TTS answers 404 `No endpoints found`: the model id must keep its `:free` suffix
+  (`fish-audio/s2.1-pro-free:free`).
+- Mistral `/audio/speech` 422: see the history in `MistralAI.swift`'s inline comments.
 
 ---
 

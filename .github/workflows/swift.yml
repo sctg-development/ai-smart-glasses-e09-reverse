@@ -21,7 +21,12 @@ jobs:
     - name: Build
       run: swift build -v
     - name: Run tests
-      run: |
-        export MISTRAL_API_KEY=${{secrets.MISTRAL_API_KEY}}
-        export MISTRAL_LANGUAGE=fr
-        swift test -v
+      # Live AI tests use whichever provider secrets exist; a missing secret is an empty
+      # variable, which the app treats as "not configured" (those tests are then skipped).
+      env:
+        MISTRAL_API_KEYS: ${{ secrets.MISTRAL_API_KEYS }}
+        COHERE_API_KEYS: ${{ secrets.COHERE_API_KEYS }}
+        GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+        OPENROUTER_API_KEYS: ${{ secrets.OPENROUTER_API_KEYS }}
+        E09_LANGUAGE: fr
+      run: swift test -v
