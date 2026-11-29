@@ -3,6 +3,10 @@ name: Release
 on:
   release:
     types: [published]
+  # Dry run: builds, signs, notarizes and staples exactly like a release, but uploads the archives as
+  # workflow artifacts instead of release assets. Run it from the Actions tab to validate the signing
+  # and notarization setup without cutting a release.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -35,12 +39,32 @@ jobs:
           zip -j "$ARCHIVE_NAME" ".build/release/e09_reverse"
           echo "ARCHIVE_NAME=$ARCHIVE_NAME" >> $GITHUB_ENV
 
+      # A bare executable cannot be stapled; Gatekeeper checks the notarization ticket online.
+      - name: Notarize
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          # "0": a notarization problem only warns and the signed artifact is still published.
+          # Switch to "1" once a dry run has shown that notarization is accepted.
+          NOTARIZE_REQUIRED: "0"
+        run: Scripts/ci-notarize.sh "$ARCHIVE_NAME"
+
       - name: Upload release asset
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ env.ARCHIVE_NAME }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Keep the archive (dry run)
+        if: github.event_name != 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARCHIVE_NAME }}
+          path: ${{ env.ARCHIVE_NAME }}
+          retention-days: 7
 
   build-x86_64:
     name: Build (Intel)
@@ -69,12 +93,31 @@ jobs:
           zip -j "$ARCHIVE_NAME" ".build/release/e09_reverse"
           echo "ARCHIVE_NAME=$ARCHIVE_NAME" >> $GITHUB_ENV
 
+      - name: Notarize
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          # "0": a notarization problem only warns and the signed artifact is still published.
+          # Switch to "1" once a dry run has shown that notarization is accepted.
+          NOTARIZE_REQUIRED: "0"
+        run: Scripts/ci-notarize.sh "$ARCHIVE_NAME"
+
       - name: Upload release asset
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ env.ARCHIVE_NAME }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Keep the archive (dry run)
+        if: github.event_name != 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARCHIVE_NAME }}
+          path: ${{ env.ARCHIVE_NAME }}
+          retention-days: 7
 
   # Universal (arm64 + x86_64) .app bundle. It exists because macOS only grants Location Services
   # to a real bundle with an Info.plist, and CoreWLAN needs it to scan/join the glasses' Wi-Fi AP:
@@ -92,7 +135,7 @@ jobs:
         env:
           UNIVERSAL: "1"
           E09_SKIP_SIGN: "1"                       # signed in the next step
-          APP_VERSION: ${{ github.event.release.tag_name }}
+          APP_VERSION: ${{ github.event.release.tag_name || 'dev' }}
         run: Scripts/make-app-bundle.sh release
 
       - name: Check both architectures are present
@@ -110,15 +153,42 @@ jobs:
         # comment in Scripts/make-app-bundle.sh about codesign and ".bundle" directories.
         run: Scripts/ci-codesign.sh BleProbe.app/Contents/MacOS/BleProbe
 
-      - name: Create archive
+      - name: Create archive (for notarization)
         # ditto keeps the bundle structure and extended attributes; plain `zip` can break them.
         run: |
           ditto -c -k --keepParent BleProbe.app BleProbe-universal.app.zip
           echo "ARCHIVE_NAME=BleProbe-universal.app.zip" >> $GITHUB_ENV
 
+      - name: Notarize and staple
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          # "0": a notarization problem only warns and the signed artifact is still published.
+          # Switch to "1" once a dry run has shown that notarization is accepted.
+          NOTARIZE_REQUIRED: "0"
+        run: Scripts/ci-notarize.sh BleProbe-universal.app.zip BleProbe.app
+
+      # The first zip was submitted without a ticket; stapling changed the .app, so zip it again so
+      # that the published archive carries the ticket (works offline). Same content if stapling was
+      # skipped.
+      - name: Re-create archive (with the stapled ticket)
+        run: |
+          rm -f BleProbe-universal.app.zip
+          ditto -c -k --keepParent BleProbe.app BleProbe-universal.app.zip
+
       - name: Upload release asset
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ env.ARCHIVE_NAME }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Keep the archive (dry run)
+        if: github.event_name != 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARCHIVE_NAME }}
+          path: ${{ env.ARCHIVE_NAME }}
+          retention-days: 7
