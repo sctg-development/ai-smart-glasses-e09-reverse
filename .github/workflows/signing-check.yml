@@ -1,0 +1,32 @@
+name: Signing check
+
+# Validates the macOS signing secrets WITHOUT cutting a release: signs a throw-away copy of a
+# system binary with Scripts/ci-codesign.sh. Run it from the Actions tab after changing a secret
+# (MACOS_CODESIGN_IDENTITY, MACOS_P12_BASE64, MACOS_P12_PASSWORD), and it also runs when the
+# script itself changes.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - Scripts/ci-codesign.sh
+      - .github/workflows/signing-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  sign-dummy:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Sign a dummy executable
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+        run: |
+          cp /bin/echo "$RUNNER_TEMP/dummy"
+          Scripts/ci-codesign.sh "$RUNNER_TEMP/dummy"
+          # Fail if the script merely skipped signing because the secrets were missing.
+          codesign -dv "$RUNNER_TEMP/dummy" 2>&1 | grep -q "Authority=" || { echo "::error::dummy binary was not signed"; exit 1; }

@@ -55,8 +55,30 @@ security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
 security set-keychain-settings -lut 3600 "$KEYCHAIN"          # stay unlocked for 1 hour at most
 security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
 
-# Decode the certificate; printf avoids echo's escape handling and keeps the secret out of argv.
-printf '%s' "$MACOS_P12_BASE64" | base64 --decode > "$WORK/cert.p12"
+# Decode the certificate. printf avoids echo's escape handling and keeps the secret out of argv;
+# whitespace is stripped first because a secret pasted from a wrapped (76-column) base64 dump, or
+# saved with CRLF line endings, is still the same certificate.
+printf '%s' "$MACOS_P12_BASE64" | tr -d ' \t\r\n' > "$WORK/p12.b64"
+if ! base64 --decode < "$WORK/p12.b64" > "$WORK/cert.p12" 2>/dev/null || [[ ! -s "$WORK/cert.p12" ]]; then
+  # Report only non-sensitive facts about the secret so that a wrong value can be diagnosed from the
+  # job log: a valid .p12 in base64 starts with "MII" (ASN.1 SEQUENCE); "TUlJ" means it was
+  # base64-encoded twice; characters such as "-" or "_" mean the URL-safe alphabet.
+  length="$(wc -c < "$WORK/p12.b64" | tr -d ' ')"
+  invalid="$(tr -d 'A-Za-z0-9+/=' < "$WORK/p12.b64" | wc -c | tr -d ' ')"
+  head3="$(head -c 3 "$WORK/p12.b64")"
+  hint="unknown"
+  [[ "$head3" == "MII" ]] && hint="starts with MII (looks like a .p12)"
+  [[ "$head3" == "TUl" ]] && hint="starts with TUl (looks base64-encoded twice)"
+  echo "::error::MACOS_P12_BASE64 is not valid base64: length $length (mod 4 = $((length % 4))), $invalid character(s) outside the base64 alphabet, $hint." >&2
+  exit 1
+fi
+# A .p12 is binary (DER); if the decoded bytes still read "MII" in ASCII, the secret was
+# base64-encoded twice (e.g. `base64 cert.p12 | base64`): decode one more time.
+if [[ "$(head -c 3 "$WORK/cert.p12")" == "MII" ]]; then
+  echo "::warning::MACOS_P12_BASE64 was base64-encoded twice; decoding it once more. Re-save the secret with a single encoding."
+  tr -d ' \t\r\n' < "$WORK/cert.p12" | base64 --decode > "$WORK/cert2.p12"
+  mv "$WORK/cert2.p12" "$WORK/cert.p12"
+fi
 security import "$WORK/cert.p12" -k "$KEYCHAIN" -P "$MACOS_P12_PASSWORD" \
   -T /usr/bin/codesign -T /usr/bin/security >/dev/null
 
