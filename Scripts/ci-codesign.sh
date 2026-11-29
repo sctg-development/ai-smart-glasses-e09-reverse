@@ -91,8 +91,17 @@ if [[ "$(head -c 3 "$WORK/cert.p12")" == "MII" ]]; then
   tr -d ' \t\r\n' < "$WORK/cert.p12" | base64 --decode > "$WORK/cert2.p12"
   mv "$WORK/cert2.p12" "$WORK/cert.p12"
 fi
-security import "$WORK/cert.p12" -k "$KEYCHAIN" -P "$MACOS_P12_PASSWORD" \
-  -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+if ! security import "$WORK/cert.p12" -k "$KEYCHAIN" -P "$MACOS_P12_PASSWORD" \
+  -T /usr/bin/codesign -T /usr/bin/security >/dev/null; then
+  # Report only structural facts, never content: the size, the first four bytes (a PKCS#12 starts
+  # with the DER header 30 82 xx xx), whether the DER length matches the file, and the top-level
+  # ASN.1 lines (version and object identifiers, no key material).
+  size="$(wc -c < "$WORK/cert.p12" | tr -d ' ')"
+  head4="$(head -c 4 "$WORK/cert.p12" | xxd -p)"
+  echo "::error::Could not import the certificate: decoded $size bytes, first bytes $head4 (a .p12 starts with 3082), ASN.1 top level:" >&2
+  openssl asn1parse -inform DER -in "$WORK/cert.p12" 2>&1 | head -4 | cut -c1-100 >&2 || true
+  exit 1
+fi
 
 # Allow codesign to use the private key without a GUI prompt (otherwise the job hangs).
 security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
