@@ -125,11 +125,15 @@ grant for**, so running `.build/debug/e09_reverse` (or `swift run`) directly mea
 tests can never get authorized, no matter what you enable in System Settings.
 
 **Easiest: download the ready-made bundle.** Each release ships `BleProbe-universal.app.zip`, a
-universal (Apple Silicon + Intel) `.app`, signed with a Developer ID certificate when the release
-was built with the signing secrets. Unzip it and run
-`./BleProbe.app/Contents/MacOS/BleProbe --blockers` from a terminal (not via `open`). It is **not
-notarized**, so a copy downloaded with a browser may be quarantined by Gatekeeper: clear it with
-`xattr -dr com.apple.quarantine BleProbe.app` (or download with `gh release download`).
+universal (Apple Silicon + Intel) `.app`, signed with a Developer ID certificate and **notarized and
+stapled** by Apple's notary service, so Gatekeeper accepts it even when it carries the quarantine
+flag of a browser download (checked with `spctl`: "Notarized Developer ID"). Unzip it and run
+`./BleProbe.app/Contents/MacOS/BleProbe --blockers` from a terminal (not via `open`). The bare
+executables (`e09_reverse-arm64.zip`, `e09_reverse-x86_64.zip`) are signed and notarized too, but a
+bare executable cannot carry a stapled ticket, so macOS checks it online on first run; they also
+cannot use Location Services (see below). Notarization is attempted on every release; while it is
+set to non-blocking in `release.yml`, a rejected submission only produces a warning and the signed
+archive is still published.
 
 Or build it yourself — wrap the build in a minimal `.app` bundle:
 
