@@ -419,18 +419,19 @@ E09_SOAK_SECONDS=3600 E09_UNIT_LABEL=unit-A swift run e09_reverse --test probeBl
 ```
 
 Unlike the exploratory `probe*` tests above, these apply explicit PASS / WARN / FAIL criteria and
-write a JSON report to `./blocker_reports/<probe>_<timestamp>.json`. The runner shows ✅ for
-PASS/WARN and ❌ for FAIL **or INCONCLUSIVE** (a measurement that could not be taken is never
-reported as a pass). Read the printed verdict lines, not just the icon.
+write a JSON report to `./blocker_reports/<probe>_<timestamp>.json`. The runner prints four
+distinct outcomes: ✅ SUCCESS (PASS), ✅ SUCCESS with warnings (WARN), ⚠️ INCONCLUSIVE (the
+measurement could not be taken — never read it as a pass, and it is not a failure either) and
+❌ FAILED (blocker confirmed). Read the printed verdict lines, not just the icon.
 
 | Test | Risk | What it measures | FAIL means |
 |------|------|------------------|------------|
 | `probeBlockerIdentity` | R1 | Advertisement data, GATT layout, `0x64` PID/VID, firmware versions, capability mask, standard-vs-proprietary battery cross-check; proposes a fail-closed scan matcher | No usable discriminator at scan time |
 | `probeBlockerMicSoak` | R2 | Holds the BLE Opus stream (`0x57`) for `E09_SOAK_SECONDS`: packets/s per second, gaps, stalls (with one auto-restart), Opus decode failures, link drops, battery start/10 min/end and the latency of battery queries *during* the stream | Link drop, no stream, or firmware stalls the stream without recovery |
-| `probeBlockerPhotoBle` | R3a | `E09_PHOTO_ITERATIONS` captures: ack / first-chunk / end timestamps, throughput, JPEG dimensions, failures; saves `photo_ble_sample.jpg` | All transfers fail |
+| `probeBlockerPhotoBle` | R3a | `E09_PHOTO_ITERATIONS` captures: ack / first-chunk / end timestamps, throughput, JPEG dimensions, failures, announced-vs-received size and JPEG termination (anomalous captures are saved as `photo_ble_anomaly_<n>.jpg`); saves `photo_ble_sample.jpg` | All transfers fail |
 | `probeBlockerPhotoWifi` | R3b | Open AP → SSID → join → HTTP ready → capture *while the AP is up* → time until the new file is listed → 3 timed downloads → Wi-Fi/internet recovery after leaving the AP. **Never deletes media** (always `NOT_CLEAR`) | HTTP never ready, or no download succeeds |
-| `probeBlockerGestures` | R6 | Guided, one gesture per window (+ control window, nod, shake, wear toggle); prints a gesture → BLE-signature matrix, invisible gestures and signature collisions | No gesture is observable |
-| `probeBlockerA2dpCoexistence` | R8 | BLE photo transfers and the mic stream while a tone plays to the glasses over classic A2DP; asks you to confirm what you hear, then checks audio recovery (the MentraOS #1233 failure never recovered without a reboot) | Audio does not recover |
+| `probeBlockerGestures` | R6 | Guided, one gesture per window (+ a longer control window, nod, shake, wear toggle); prints a gesture → BLE-signature matrix, invisible gestures, signature collisions, gestures with only weak evidence (a lone `BATTERY_PUSH`) and swipe directions that contradict the configured assignment | No gesture is observable |
+| `probeBlockerA2dpCoexistence` | R8 | Pre-flight (Mac volume audible, a tone heard on the glasses *before* any BLE activity), then BLE photo transfers and the mic stream while a tone plays over classic A2DP; asks you to confirm what you hear, then checks audio recovery (the MentraOS #1233 failure never recovered without a reboot) | Audio that worked before the BLE activity does not recover |
 | `probeBlockerRtsp` | R12 | Time to first frame (3 runs), sustained fps and dropped frames over 15 s, BLE responsiveness while video flows (needs `ffmpeg`) | No frame readable, TTFF > 8 s or < 10 fps |
 
 Limits you must keep in mind when reading a result:
@@ -441,7 +442,14 @@ Limits you must keep in mind when reading a result:
 - The Wi-Fi probes need the `.app` bundle (Location Services) — see
   [Wi-Fi tests: building the `.app` bundle](#wi-fi-tests-building-the-app-bundle).
 - `probeBlockerA2dpCoexistence` needs the glasses paired as a classic audio device **and** selected
-  as the Mac's default output (set `E09_AUDIO_NAME` if the classic name differs from the BLE name).
+  as the Mac's default output (System Settings → Sound → Output; set `E09_AUDIO_NAME` if the
+  classic name differs from the BLE name — on the tested unit both are `E09-5DD9`), with the Mac
+  volume up and unmuted. It stops as INCONCLUSIVE, instead of reporting a false FAIL, if the Mac is
+  muted or if you do not hear the pre-flight tone on the glasses.
+- The bare release binary (`e09_reverse`) cannot join the glasses' Wi-Fi: CoreWLAN needs Location
+  Services, which macOS only grants to an `.app` bundle. `probeBlockerPhotoWifi` is then
+  INCONCLUSIVE (as seen on the first field run).
+- `probeBlockerRtsp` needs `ffmpeg` (`brew install ffmpeg`), otherwise it is INCONCLUSIVE.
 
 ### "Hi Luma" AI demo (requires AI provider keys)
 
@@ -511,6 +519,7 @@ Blocker probes (see [MentraOS-integration blocker probes](#mentraos-integration-
 | `E09_SOAK_SECONDS` | `probeBlockerMicSoak` (use `3600` for the decisive run; under 30 min it is only a smoke test) | `300` (minimum `30`) |
 | `E09_PHOTO_ITERATIONS` | `probeBlockerPhotoBle` | `5` |
 | `E09_GESTURE_WINDOW` | `probeBlockerGestures` — seconds per listening window | `10` |
+| `E09_GESTURE_CONTROL` | `probeBlockerGestures` — length of the "do nothing" control window (never shorter than `E09_GESTURE_WINDOW`) | `30` |
 | `E09_AUDIO_NAME` | `probeBlockerA2dpCoexistence` — name of the glasses as a Mac audio output | the BLE target name |
 | `E09_UNIT_LABEL` | all blocker probes — free-text label stored in each JSON report, to compare units/firmware | none |
 

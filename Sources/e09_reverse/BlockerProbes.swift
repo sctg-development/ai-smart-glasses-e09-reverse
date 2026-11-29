@@ -146,6 +146,11 @@ final class BlockerReport {
     private var notes: [String] = []
     private var verdicts: [(status: BlockerStatus, detail: String)] = []
 
+    /// Overall status of the most recently finished report. The test runner only receives a Bool
+    /// per probe (PASS/WARN = true), which would print INCONCLUSIVE as "FAILED"; it reads this to
+    /// show the real outcome. Reset it to nil before running a probe.
+    static var lastOverall: BlockerStatus?
+
     init(probe: String, risk: String) {
         self.probe = probe
         self.risk = risk
@@ -193,8 +198,90 @@ final class BlockerReport {
             print("[\(probe)] ⚠️ could not serialize the report to JSON")
         }
         print("[\(probe)] ===== \(risk) overall: \(overall.label) =====")
+        BlockerReport.lastOverall = overall
         return overall == .pass || overall == .warn
     }
+}
+
+/// Result of `analyzeGestureMatrix`.
+struct GestureAnalysis {
+    /// Signatures seen while the operator did nothing (subtracted from every gesture).
+    var noise: Set<String>
+    /// Gestures that produced no signature at all, sorted.
+    var invisible: [String]
+    /// Gestures whose only signal is a lone BATTERY_PUSH (not counted as observable), sorted.
+    var weak: [String]
+    /// Gesture -> its strong signature set.
+    var observable: [String: Set<String>]
+    /// Groups of gestures with identical signatures (a driver cannot tell them apart).
+    var collisions: [[String]]
+    /// Swipe directions whose reported volume flag contradicts the configured assignment.
+    var directionMismatches: [String]
+    /// Number of distinct strong signatures.
+    var distinctSignatureCount: Int
+}
+
+/// Classifies a gesture -> (signature -> count) matrix, where the "control" row is a window with
+/// no gesture. Pure and deterministic so it can be unit-tested with recorded field data.
+///
+/// - Parameters:
+///   - matrix: row per gesture id ("control", "click", "swipeForward", …).
+///   - assignments: configured action per gesture ("swipeForward": "volumeDown", …).
+func analyzeGestureMatrix(_ matrix: [String: [String: Int]], assignments: [String: String]) -> GestureAnalysis {
+    let noise = Set((matrix["control"] ?? [:]).keys)
+    // A lone BATTERY_PUSH is weak evidence: in the Nov 2026 field run nod and shake each produced
+    // exactly one BATTERY_PUSH and nothing else, which is also what an idle link can emit.
+    let weakTypes: Set<String> = ["BATTERY_PUSH"]
+    var invisible: [String] = [], weak: [String] = [], observable: [String: Set<String>] = [:]
+    for (step, counts) in matrix where step != "control" {
+        let signal = Set(counts.keys).subtracting(noise)
+        let strong = signal.subtracting(weakTypes)
+        if signal.isEmpty { invisible.append(step) }
+        else if strong.isEmpty { weak.append(step) }
+        else { observable[step] = strong }
+    }
+    // Direction sanity check: swipes are assigned to volume up/down, so the ACTION_SYNC flag should
+    // match. A mismatch means the operator's "forward" is the glasses' "backward", or the readback
+    // labels are swapped (PARAM_ACTION_VOLUME_SMALL/BIG may not mean down/up).
+    var mismatches: [String] = []
+    for step in ["swipeForward", "swipeBackward"] {
+        guard let assigned = assignments[step], let seen = matrix[step] else { continue }
+        let sawUp = seen.keys.contains { $0.contains("isVolumeUp") }
+        let sawDown = seen.keys.contains { $0.contains("isVolumeDown") }
+        if (assigned == "volumeDown" && sawUp && !sawDown) || (assigned == "volumeUp" && sawDown && !sawUp) {
+            mismatches.append("\(step): assigned \(assigned) but the glasses reported \(sawUp ? "isVolumeUp" : "isVolumeDown")")
+        }
+    }
+    let grouped = Dictionary(grouping: observable.keys, by: { observable[$0]!.sorted().joined(separator: "|") })
+    let collisions = grouped.values.filter { $0.count > 1 }.map { $0.sorted() }.sorted { $0.joined() < $1.joined() }
+    return GestureAnalysis(
+        noise: noise, invisible: invisible.sorted(), weak: weak.sorted(), observable: observable,
+        collisions: collisions, directionMismatches: mismatches.sorted(),
+        distinctSignatureCount: Set(observable.values.map { $0.sorted().joined(separator: "|") }).count)
+}
+
+/// Parses the output of `osascript -e 'get volume settings'`, e.g.
+/// `output volume:53, input volume:75, alert volume:100, output muted:false`.
+/// Returns nils for fields that are absent or "missing value" (then no check is applied).
+func parseVolumeSettings(_ text: String) -> (volume: Int?, muted: Bool?) {
+    var volume: Int?, muted: Bool?
+    for part in text.split(separator: ",") {
+        let pair = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard pair.count == 2 else { continue }
+        if pair[0] == "output volume" { volume = Int(pair[1]) }
+        if pair[0] == "output muted" { muted = (pair[1] == "true") }
+    }
+    return (volume, muted)
+}
+
+/// True when `data` starts with the JPEG SOI marker (FF D8) and, ignoring trailing zero padding
+/// (the glasses append a few 0x00 bytes), ends with the EOI marker (FF D9). Catches truncated or
+/// over-long BLE reassemblies without an image library.
+func jpegIsTerminated(_ data: Data) -> Bool {
+    guard data.count >= 4, data[data.startIndex] == 0xFF, data[data.startIndex + 1] == 0xD8 else { return false }
+    var end = data.endIndex
+    while end > data.startIndex, data[end - 1] == 0x00 { end -= 1 }
+    return end - data.startIndex >= 2 && data[end - 2] == 0xFF && data[end - 1] == 0xD9
 }
 
 /// Reads the dimensions of a JPEG from its SOFn marker (needed to confirm the 320x180 BLE preview
@@ -768,8 +855,10 @@ extension BleProbe {
                                "MentraOS expects a continuous mic, so the driver would need auto-restart")
             }
             let medianPps = Stats.percentile(steady, 0.5) ?? 0
-            if !(30...50).contains(medianPps) {
-                report.verdict(.warn, "steady rate \(medianPps) packets/s is outside the 30–50 band the spec reports (~40)")
+            // Measured on real hardware (Nov 2026): 49–51 packets/s, ~40 bytes each, i.e. one Opus
+            // 20 ms frame per packet. The band is centred on 50; the older spec value (~40) was off.
+            if !(40...60).contains(medianPps) {
+                report.verdict(.warn, "steady rate \(medianPps) packets/s is outside the 40–60 band (50 expected: one 20 ms Opus frame per packet)")
             }
             if snapshot.decodeFailures > 0 {
                 let ratio = Double(snapshot.decodeFailures) / Double(times.count)
@@ -806,6 +895,11 @@ extension BleProbe {
         var sizes: [String] = []
         var failures = 0
         var savedFirst = false
+        // Transfers whose byte count differs from the size announced in PHOTO_START, or whose JPEG
+        // is not properly terminated. Field run (Nov 2026): 2 of 5 captures received exactly 500
+        // bytes MORE than announced, which suggests a duplicated chunk or a header that
+        // under-reports; the saved copy lets you check whether the image still decodes.
+        var anomalies: [String] = []
 
         for i in 1...iterations {
             let timing = captureBlePhotoTimed()
@@ -823,6 +917,16 @@ extension BleProbe {
             if let w = timing.width, let h = timing.height { sizes.append("\(w)x\(h)") }
             report.note(String(format: "capture %d/%d: ok, %d bytes, %.2f s total (transfer %.2f s)",
                                i, iterations, timing.bytes, end - timing.wrote, end - start))
+            let sizeDelta = timing.bytes - (timing.announcedBytes ?? timing.bytes)
+            let wellFormed = timing.jpeg.map(jpegIsTerminated) ?? false
+            if sizeDelta != 0 || !wellFormed {
+                anomalies.append("capture \(i): announced \(timing.announcedBytes.map(String.init) ?? "?") B, received \(timing.bytes) B (Δ \(sizeDelta)), JPEG \(wellFormed ? "terminated" : "NOT terminated")")
+                if let jpeg = timing.jpeg {
+                    let dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("blocker_reports")
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try? jpeg.write(to: dir.appendingPathComponent("photo_ble_anomaly_\(i).jpg"))
+                }
+            }
             if !savedFirst, let jpeg = timing.jpeg {
                 savedFirst = true
                 let dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("blocker_reports")
@@ -841,11 +945,15 @@ extension BleProbe {
         report.set("totalSeconds", Stats.summary(total))
         report.set("throughputKBps", Stats.summary(throughput))
         report.set("resolutions", Array(Set(sizes)))
+        report.set("sizeOrIntegrityAnomalies", anomalies)
 
         if failures == iterations {
             report.verdict(.fail, "all \(iterations) BLE photo transfers failed")
         } else {
             if failures > 0 { report.verdict(.warn, "\(failures)/\(iterations) transfers failed or were truncated") }
+            if !anomalies.isEmpty {
+                report.verdict(.warn, "\(anomalies.count)/\(iterations) transfers had a size mismatch or unterminated JPEG: \(anomalies.joined(separator: "; ")) — the client must validate the JPEG, not trust the announced size")
+            }
             if let p95 = Stats.percentile(total, 0.95), p95 > 5 {
                 report.verdict(.warn, "p95 shutter→preview time \(String(format: "%.1f", p95)) s exceeds 5 s")
             }
@@ -1023,6 +1131,9 @@ extension BleProbe {
             return report.finish()
         }
         let windowSeconds = envDouble("E09_GESTURE_WINDOW", 10)
+        // The control window is longer than the gesture windows: periodic pushes (battery, volume
+        // sync) that a short window can miss must be seen here to be subtracted as noise.
+        let controlSeconds = max(windowSeconds, envDouble("E09_GESTURE_CONTROL", 30))
 
         // Current assignments matter: they decide which action each gesture triggers.
         let recorder = Locked<[TapEvent]>([])
@@ -1052,7 +1163,7 @@ extension BleProbe {
         report.note("current assignments: \(assignments)")
 
         let steps: [(id: String, prompt: String)] = [
-            ("control", "DO NOTHING (control window, measures spurious events)"),
+            ("control", "DO NOTHING for \(Int(controlSeconds)) s (control window, measures spurious and periodic events)"),
             ("swipeForward", "SWIPE FORWARD on the touch surface, 3 times, ~2 s apart"),
             ("swipeBackward", "SWIPE BACKWARD, 3 times, ~2 s apart"),
             ("click", "SINGLE TAP, 3 times, ~2 s apart"),
@@ -1066,7 +1177,8 @@ extension BleProbe {
         var matrix: [String: [String: Int]] = [:]
         for step in steps {
             print("\n[gestures] NEXT: \(step.prompt)")
-            print("[gestures] Press Enter, then perform it within \(Int(windowSeconds)) s (type 's' + Enter to skip)...")
+            let stepSeconds = step.id == "control" ? controlSeconds : windowSeconds
+            print("[gestures] Press Enter, then perform it within \(Int(stepSeconds)) s (type 's' + Enter to skip)...")
             if readLine()?.lowercased() == "s" { report.note("\(step.id): skipped"); continue }
 
             let window = Locked<[TapEvent]>([])
@@ -1074,7 +1186,7 @@ extension BleProbe {
                 window.with { $0.append(TapEvent(t: t, uuid: c.uuid, bytes: [UInt8](value))) }
             }
             print("[gestures] >>> GO")
-            try? await Task.sleep(nanoseconds: UInt64(windowSeconds * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64(stepSeconds * 1_000_000_000))
             removeTap(token)
 
             var counts: [String: Int] = [:]
@@ -1086,26 +1198,31 @@ extension BleProbe {
         }
         report.set("matrix", matrix)
 
-        // Analysis. Signatures seen in the control window are noise and are subtracted.
-        let noise = Set((matrix["control"] ?? [:]).keys)
-        var invisible: [String] = [], observable: [String: Set<String>] = [:]
-        for (step, counts) in matrix where step != "control" {
-            let signal = Set(counts.keys).subtracting(noise)
-            if signal.isEmpty { invisible.append(step) } else { observable[step] = signal }
+        // Analysis (pure function, unit-tested against a real field run): signatures seen in the
+        // control window are noise, a lone BATTERY_PUSH is weak evidence, and swipe directions are
+        // cross-checked against the configured assignments.
+        let analysis = analyzeGestureMatrix(matrix, assignments: assignments)
+        let noise = analysis.noise
+        let invisible = analysis.invisible
+        let weak = analysis.weak
+        let observable = analysis.observable
+        let collisions = analysis.collisions
+        report.set("directionMismatches", analysis.directionMismatches)
+        if !analysis.directionMismatches.isEmpty {
+            report.note("swipe direction does not match the configured assignment: \(analysis.directionMismatches.joined(separator: "; "))")
         }
-        var collisions: [[String]] = []
-        let grouped = Dictionary(grouping: observable.keys, by: { observable[$0]!.sorted().joined(separator: "|") })
-        for (_, members) in grouped where members.count > 1 { collisions.append(members.sorted()) }
+        report.set("weakEvidenceGestures", weak)
+        if !weak.isEmpty { report.note("weak evidence only (single BATTERY_PUSH, possibly unrelated): \(weak)") }
 
         report.set("noiseSignatures", Array(noise))
-        report.set("invisibleGestures", invisible.sorted())
+        report.set("invisibleGestures", invisible)
         report.set("distinguishableGestures", observable.keys.sorted())
         report.set("signatureCollisions", collisions)
         let head = observable.keys.contains("nod") || observable.keys.contains("shake")
         report.set("headGesturesObservable", head)
         report.set("wearObservable", observable.keys.contains("wearToggle"))
 
-        let distinct = Set(observable.values.map { $0.sorted().joined(separator: "|") }).count
+        let distinct = analysis.distinctSignatureCount
         if distinct >= 3 {
             report.verdict(.pass, "\(distinct) gestures produce distinct BLE signatures")
         } else if distinct >= 1 {
@@ -1141,6 +1258,21 @@ extension BleProbe {
         let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("e09_tone_\(Int(seconds)).wav")
         try? wav.write(to: url)
         return url
+    }
+
+    /// Mac output volume (0–100) and mute state, from `osascript -e 'get volume settings'`.
+    /// Returns nils when the command or its output cannot be parsed (then no check is applied).
+    private func macOutputLevel() -> (volume: Int?, muted: Bool?) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", "get volume settings"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        guard (try? process.run()) != nil else { return (nil, nil) }
+        let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        process.waitUntilExit()
+        return parseVolumeSettings(text)
     }
 
     /// Looks up the Mac's audio outputs and reports whether the glasses are present and default.
@@ -1196,6 +1328,17 @@ extension BleProbe {
         report.set("glassesIsDefaultOutput", route.isDefault)
         report.set("bluetoothOutputsSeen", route.outputs)
 
+        // Pre-flight 1: the Mac output must be audible. A muted Mac makes every later "I heard
+        // nothing" answer meaningless (this is what invalidated the first field run).
+        let level = macOutputLevel()
+        report.set("macOutputVolume", level.volume)
+        report.set("macOutputMuted", level.muted)
+        if level.muted == true || (level.volume ?? 100) < 10 {
+            report.verdict(.inconclusive, "Mac output is muted or below 10 % (volume \(level.volume.map(String.init) ?? "?"), muted \(level.muted.map(String.init) ?? "?")): raise it and rerun; nothing was measured")
+            return report.finish()
+        }
+        report.set("glassesRoutedAutomatically", route.present && route.isDefault)
+
         if !(route.present && route.isDefault) {
             print("""
 
@@ -1209,6 +1352,21 @@ extension BleProbe {
                 report.verdict(.inconclusive, "aborted: glasses not routed as audio output")
                 return report.finish()
             }
+        }
+
+        // Pre-flight 2: a tone BEFORE any BLE activity. If the operator cannot hear it on the glasses
+        // here, a later silence says nothing about coexistence, so the probe stops as inconclusive.
+        print("\n[a2dp_coexistence] Phase 0: a 3 s tone will play BEFORE any BLE activity. It must come out of the GLASSES.")
+        let preTone = Process()
+        preTone.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
+        preTone.arguments = [makeToneWav(seconds: 3, frequency: 660).path]
+        try? preTone.run()
+        preTone.waitUntilExit()
+        let preToneAudible = askYesNo("Did you hear that tone on the glasses (not on the Mac speakers)?")
+        report.set("preBleToneAudible", jsonValue(preToneAudible))
+        guard preToneAudible == true else {
+            report.verdict(.inconclusive, "audio does not reach the glasses even before any BLE activity (route, volume or pairing): fix that and rerun; this is NOT evidence about A2DP/BLE coexistence")
+            return report.finish()
         }
 
         let tone = makeToneWav(seconds: 120)
@@ -1294,8 +1452,8 @@ extension BleProbe {
         if let a = Stats.percentile(baseline.kbps, 0.5), let b = Stats.percentile(during.kbps, 0.5), b < a * 0.5 {
             report.verdict(.warn, "photo throughput under A2DP fell below half of baseline (\(Int(b)) vs \(Int(a)) KB/s)")
         }
-        if !(30...50).contains(micRate) {
-            report.verdict(.warn, "mic rate \(String(format: "%.1f", micRate)) packets/s during playback is outside 30–50")
+        if !(40...60).contains(micRate) {
+            report.verdict(.warn, "mic rate \(String(format: "%.1f", micRate)) packets/s during playback is outside 40–60 (50 expected)")
         }
         if recovered == nil || glitchesPhotos == nil || glitchesMic == nil {
             report.verdict(.inconclusive, "an operator answer was missing (answer y or n)")

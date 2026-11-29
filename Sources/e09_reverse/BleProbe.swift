@@ -1455,6 +1455,9 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
             // Execute each test and store results
             var results: [String: Bool] = [:]
+            // Blocker probes finish with PASS/WARN/INCONCLUSIVE/FAIL; the Bool result alone would show
+            // INCONCLUSIVE ("could not measure") as FAILED, so their real outcome is kept here.
+            var blockerOutcomes: [String: BlockerStatus] = [:]
             for test in testsToRun {
                 print("\n--- Test: \(test.displayName) ---")
                 
@@ -1468,6 +1471,7 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 
                 // Call the appropriate test function based on the swiftName
                 let result: Bool
+                BlockerReport.lastOverall = nil
                 switch test.swiftName {
                 case "validateBattery": result = self.validateBattery()
                 case "validateStorageCapacity": result = self.validateStorageCapacity()
@@ -1505,7 +1509,8 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 }
                 
                 results[test.displayName] = result
-                print("Result: \(result ? "✅ SUCCESS" : "❌ FAILED")")
+                if let outcome = BlockerReport.lastOverall { blockerOutcomes[test.displayName] = outcome }
+                print("Result: \(BleProbe.outcomeText(passed: result, blocker: blockerOutcomes[test.displayName]))")
 
                 // Add a small delay between tests to avoid BLE notification conflicts
                 // This is especially important for audio recording which takes 3+ seconds
@@ -1518,7 +1523,7 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             print("\n=== Test Results ===")
             for test in testsToRun {
                 let result = results[test.displayName] ?? false
-                print("\(result ? "✅" : "❌") \(test.displayName): \(result ? "SUCCESS" : "FAILED")")
+                print("\(BleProbe.outcomeText(passed: result, blocker: blockerOutcomes[test.displayName])) — \(test.displayName)")
             }
             
             // Disconnect from the device and exit after a brief delay
@@ -1527,6 +1532,18 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 self.central.cancelPeripheralConnection(peripheral)
                 exit(0)
             }
+        }
+    }
+
+    /// One-line outcome for the console. Plain tests are SUCCESS/FAILED; blocker probes keep their
+    /// own four-state result so that "could not measure" is never presented as "failed".
+    static func outcomeText(passed: Bool, blocker: BlockerStatus?) -> String {
+        switch blocker {
+        case .some(.pass): return "✅ SUCCESS"
+        case .some(.warn): return "✅ SUCCESS (with warnings)"
+        case .some(.inconclusive): return "⚠️ INCONCLUSIVE (could not be measured — not a failure, see its report)"
+        case .some(.fail): return "❌ FAILED (blocker confirmed)"
+        case .none: return passed ? "✅ SUCCESS" : "❌ FAILED"
         }
     }
 
