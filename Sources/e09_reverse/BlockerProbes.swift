@@ -27,7 +27,7 @@
 // Purpose
 // -------
 // A set of OPT-IN probes that turn the open questions of the MentraOS integration analysis
-// (ai-smart-glasses-e09/README-MentraOS-integration.md, "Risks and unknowns") into MEASUREMENTS.
+// (ai-smart-glasses-e09/README-MentraOS-integration.md: the unverified items of §6) into MEASUREMENTS.
 // Each probe targets one risk, records raw numbers, applies an explicit PASS/WARN/FAIL threshold
 // and writes a JSON report under ./blocker_reports/ so results can be compared across units,
 // firmware versions and host machines.
@@ -377,7 +377,7 @@ func jpegDimensions(_ data: Data) -> (width: Int, height: Int)? {
 
 extension BleProbe {
 
-    /// Opt-in probes, each tied to a risk id of README-MentraOS-integration.md §7.
+    /// Opt-in probes; the risk ids (R1...) in their names are listed in README-MentraOS-integration.md §7.
     static let blockerTests: [(swiftName: String, displayName: String, description: String)] = [
         ("probeBlockerIdentity", "Blocker R1: identity fingerprint",
          "Capture advertisement data, GATT layout, PID/VID, battery cross-check; propose a fail-closed scan matcher"),

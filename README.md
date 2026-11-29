@@ -421,7 +421,7 @@ physical gesture, via a settings screen (`EyevueDeviceGestureActivity`).
 
 Seven probes that turn the open questions of
 [`README-MentraOS-integration.md`](https://github.com/sctg-development/ai-smart-glasses-e09/blob/main/README-MentraOS-integration.md)
-(§7, "Risks and unknowns") into **measurements**. They are long-running and/or interactive, so a
+(the verified facts of §4 and the list of unverified items of §6) into **measurements**; the ids R1–R12 in their names come from the probe table of its §7. They are long-running and/or interactive, so a
 plain `--validate` skips them. Run them all, in a sensible order, with:
 
 ```bash
