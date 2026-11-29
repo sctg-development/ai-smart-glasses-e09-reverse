@@ -14,6 +14,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 #
+# .env.enc can be unencrypted with the following command:
+# openssl enc -d -aes-256-cbc -in .env.enc -out .env -iter 10000 -pass pass:"<CRYPTOKEN>"
 name: Create shared encrypted .env artifact
 
 on:
