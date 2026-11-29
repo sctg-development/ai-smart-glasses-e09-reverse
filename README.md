@@ -580,7 +580,10 @@ Generated in the current working directory unless noted otherwise:
 - **Photos**: `photo_<ISO8601-timestamp>.jpg`
 - **Blocker reports**: `blocker_reports/<probe>_<ISO8601-timestamp>.json` (plus
   `photo_ble_sample.jpg` / `photo_wifi_sample.jpg`) — one JSON per probe run with raw metrics,
-  notes and verdicts
+  notes and verdicts. Extra files appear when something needs inspecting:
+  `photo_ble_repaired_<n>.jpg` (a capture whose re-sent block was removed),
+  `photo_ble_anomaly_<n>.jpg` and `photo_chunk_trace_<time>.txt` (a size mismatch that could not be
+  repaired, with every chunk's offset and length)
 - **Hi Luma demo TTS replies**: written to a temporary file and deleted automatically after
   playback (kept only if playback itself fails, for troubleshooting)
 
