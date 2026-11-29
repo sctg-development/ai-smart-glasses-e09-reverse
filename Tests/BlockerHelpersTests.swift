@@ -180,6 +180,51 @@ final class BlockerHelpersTests: XCTestCase {
         XCTAssertEqual(Array(repaired.data), original)
     }
 
+    func testResentWindowOfSeveralSmallChunksIsRemoved() throws {
+        // If the real chunks are smaller than 500 bytes, the firmware re-sends a WINDOW of several
+        // chunks (here two 250-byte chunks). A "chunk equal to its predecessor" search cannot see it.
+        let original = sampleImage(count: 6000)
+        let chunks = chunked(original, size: 250)
+        var resent: [(offset: Int, data: [UInt8])] = []
+        for (index, chunk) in chunks.enumerated() {
+            resent.append(chunk)
+            if index == 9 { resent.append(chunks[8]); resent.append(chunks[9]) }   // window 8-9 sent twice
+        }
+        let repaired = try XCTUnwrap(rebuildPhotoDroppingDuplicateChunks(chunks: resent, announcedSize: 6000))
+        XCTAssertEqual(Array(repaired.data), original)
+        XCTAssertEqual(repaired.removedChunks, 2)
+    }
+
+    func testDuplicateThatDoesNotStartOnAChunkBoundaryIsRemoved() throws {
+        let original = sampleImage(count: 5000)
+        var stream = original
+        stream.insert(contentsOf: original[1234..<1734], at: 1734)             // 500 bytes repeated, mid-chunk
+        let repaired = try XCTUnwrap(rebuildPhotoDroppingDuplicateChunks(chunks: chunked(stream, size: 496), announcedSize: 5000))
+        XCTAssertEqual(Array(repaired.data), original)
+    }
+
+    func testRepairRefusesWhenSeveralDifferentRepairsWouldPass() {
+        // A flat region also repeats in blocks of 500: removing one of its blocks is a different,
+        // equally "valid" repair from removing the true duplicate, so the function must not guess.
+        var original = sampleImage(count: 500)
+        original.append(contentsOf: Array(repeating: 0x7F, count: 1500))       // flat region
+        original.append(contentsOf: sampleImage(count: 1500, jpeg: false).dropLast(2) + [0xFF, 0xD9])
+        var stream = original
+        let tail = Array(original[2500..<3000])
+        stream.insert(contentsOf: tail, at: 3000)                              // genuine resend of the tail block
+        XCTAssertNil(rebuildPhotoDroppingDuplicateChunks(chunks: chunked(stream), announcedSize: original.count))
+    }
+
+    func testRepairIsFastOnARealisticSizedImage() throws {
+        let original = sampleImage(count: 30000)
+        var stream = original
+        stream.insert(contentsOf: original[14000..<14500], at: 14500)
+        let start = Date()
+        let repaired = try XCTUnwrap(rebuildPhotoDroppingDuplicateChunks(chunks: chunked(stream), announcedSize: 30000))
+        XCTAssertEqual(Array(repaired.data), original)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.0, "runs on the Bluetooth delegate queue: it must stay quick")
+    }
+
     func testDominantSwipeDirectionIgnoresAStrayReturnEvent() {
         // Field run 2: swipe forward = 3 x isVolumeUp + 1 x isVolumeDown (return motion), assigned volumeDown.
         let matrix: [String: [String: Int]] = [

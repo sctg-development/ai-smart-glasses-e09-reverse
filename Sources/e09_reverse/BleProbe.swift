@@ -430,6 +430,36 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     /// 0x52 0x58 (not 0xAC 0x55), and the frame ends with a 2-byte trailing footer 0x58 0x52
     /// (a repeat of the SOF bytes, reversed) after the CRC — confirmed by real hardware capture.
     /// Layout: [0x52,0x58][len:2][commandId:1][payload:n][crc:1][0x58,0x52].
+    /// Console diagnosis plus a trace file for a photo whose size still differs from the announced one
+    /// after the repair attempt: chunk count, distinct payload lengths, chunks equal to an earlier
+    /// one and the position of the first declared-offset break. The trace file lists every chunk
+    /// (index, declared offset, length, first 4 bytes) in `blocker_reports/`.
+    func reportUnrepairedPhoto(expected: Int) {
+        let lengths = Dictionary(grouping: photoChunks, by: { $0.data.count }).mapValues { $0.count }
+        var repeated: [Int] = []
+        var seen: [[UInt8]: Int] = [:]
+        for (index, chunk) in photoChunks.enumerated() {
+            if let earlier = seen[chunk.data] { repeated.append(index); _ = earlier } else { seen[chunk.data] = index }
+        }
+        var running = 0
+        var firstBreak: Int?
+        for (index, chunk) in photoChunks.enumerated() {
+            if chunk.offset != running, firstBreak == nil { firstBreak = index }
+            running += chunk.data.count
+        }
+        print("[photo] ⚠️ size mismatch NOT repaired: announced \(expected), received \(photoBuffer.count); " +
+              "\(photoChunks.count) chunks, payload lengths \(lengths.sorted { $0.key < $1.key }.map { "\($0.key)×\($0.value)" }.joined(separator: ",")); " +
+              "chunks equal to an earlier chunk: \(repeated.prefix(8)); first declared-offset break: \(firstBreak.map(String.init) ?? "none")")
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("blocker_reports", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let trace = photoChunks.enumerated().map { index, chunk in
+            "\(index) offset=\(chunk.offset) length=\(chunk.data.count) head=\(chunk.data.prefix(4).map { String(format: "%02x", $0) }.joined())"
+        }.joined(separator: "\n")
+        try? ("announced=\(expected) received=\(photoBuffer.count)\n" + trace)
+            .write(to: dir.appendingPathComponent("photo_chunk_trace_\(stamp).txt"), atomically: true, encoding: .utf8)
+    }
+
     func parseFileFrame(data: Data) -> (commandId: UInt8, payload: [UInt8])? {
         // Minimum: 2 (SOF) + 2 (len) + 1 (commandId) + 1 (crc) + 2 (footer) = 8 bytes
         guard data.count >= 8 else { return nil }
@@ -1864,6 +1894,11 @@ public final class BleProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                               "\(photoBuffer.count) → \(repaired.data.count) bytes (= announced size)")
                         photoBuffer = repaired.data
                         photoDuplicateChunksRemoved += repaired.removedChunks
+                    }
+                    // Anything still wrong after the repair attempt: say why on the console and keep a
+                    // per-chunk trace, so a stream pattern nobody has seen yet is no longer invisible.
+                    if let expected = expectedPhotoSize, photoBuffer.count != expected {
+                        reportUnrepairedPhoto(expected: expected)
                     }
                     print("[photo] PHOTO_END — received \(photoBuffer.count) bytes total")
                     photoSemaphore.signal()

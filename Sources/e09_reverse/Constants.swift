@@ -84,6 +84,11 @@ public let CMD_OPEN_WIFI: UInt8 = 0x39
 public let CMD_APP_RECEIVE_WIFI_INFO: UInt8 = 0x25
 public let CMD_ACTION_SYNC: UInt8 = 0x45
 
+/// Clock synchronisation (spec §12.3): payload = [year-2000, month, day, hour, minute, second] in the
+/// phone's LOCAL time. The glasses' clock drifts or starts wrong (measured: 40 minutes behind), and it
+/// names the media files, so a driver should send this on connect.
+public let CMD_TIME: UInt8 = 0x59
+
 // Live preview (RTSP-over-WiFi, see REVERSE_ENGINEERING doc §9.6) — reuses the same
 // APP_RECEIVE_WIFI_INFO handshake as OPEN_WIFI above; GET_SUPPORT_LIVE (Command.java's 102/0x66)
 // is dead code in the real app (never actually sent) — live-support is really bit 0 of the

@@ -533,6 +533,7 @@ Blocker probes (see [MentraOS-integration blocker probes](#mentraos-integration-
 | `E09_GESTURE_WINDOW` | `probeBlockerGestures` — seconds per listening window | `10` |
 | `E09_GESTURE_CONTROL` | `probeBlockerGestures` — length of the "do nothing" control window (never shorter than `E09_GESTURE_WINDOW`) | `30` |
 | `E09_AUDIO_NAME` | `probeBlockerA2dpCoexistence` — name of the glasses as a Mac audio output | the BLE target name |
+| `E09_SYNC_CLOCK` | `probeBlockerPhotoWifi` — set to `0` to skip sending the clock-sync frame (`TIME`, `0x59`) to the glasses before the photo | on |
 | `E09_UNIT_LABEL` | all blocker probes — free-text label stored in each JSON report, to compare units/firmware | none |
 
 ```bash

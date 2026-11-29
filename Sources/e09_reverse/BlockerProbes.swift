@@ -215,58 +215,56 @@ struct RepairedPhoto {
     var removedChunks: Int
 }
 
-/// Removes chunks that the glasses re-sent, using the size announced in PHOTO_START as arbiter.
+/// Removes the block of bytes that the glasses re-sent, using the size announced in PHOTO_START as
+/// arbiter.
 ///
-/// Field finding (Nov 2026, E09): in about a quarter of BLE captures (4 of 15) the firmware re-sends
-/// one chunk (500-byte payload), so the received total is `announced + 500` and the image holds a
-/// duplicated block. The duplicate can be the FIRST chunk (the JPEG header) as well as a middle one.
-/// A duplicate is a chunk whose payload equals the previous chunk's in ARRIVAL order, and the chunks
-/// to drop are those whose total length equals the excess.
+/// Field finding (Nov 2026, E09): in about a quarter of BLE captures (8 of 32 compared) the
+/// received total is exactly `announced + 500`, and the image holds a duplicated 500-byte block
+/// (sometimes the very first one, the JPEG header). The firmware re-sent data and kept counting.
 ///
-/// The declared offsets are deliberately NOT used: a first version required them to be contiguous
-/// and silently did nothing on real captures (their exact pattern had never been observed). Safety
-/// now rests on two independent checks instead: the rebuilt size must equal the announced size
-/// exactly, and the rebuilt data must pass `validate` (by default: a properly terminated JPEG).
+/// The repair deliberately knows nothing about chunk boundaries or declared offsets, because both
+/// guesses were wrong before: a first version looked for a chunk identical to the previous one and
+/// then required contiguous offsets, and did nothing on real captures (the real chunk size is
+/// unknown; if chunks are smaller than 500 bytes the firmware re-sent a WINDOW of several chunks).
+/// It works on the concatenated payloads in arrival order: the excess is `received - announced`,
+/// and the duplicate is a block of exactly that length that is immediately repeated. Dropping one
+/// copy must give the announced size (by construction) AND pass `validate` (by default a properly
+/// terminated JPEG).
 ///
-/// Returns nil (leave the data as received) when there is no excess (identical consecutive chunks
-/// are then legitimate image data), when no set of duplicate candidates adds up to the excess, or
-/// when the result fails validation.
+/// It returns nil (leave the data as received) when there is no excess; when no immediately repeated
+/// block of that length exists; when several different repairs would pass validation (for example a
+/// flat image region that also repeats: guessing could remove genuine data); or when the repaired
+/// data fails validation.
 ///
 /// - Parameters:
-///   - chunks: PHOTO_TRANS chunks in arrival order (declared offset, payload).
+///   - chunks: PHOTO_TRANS chunks in arrival order (declared offset, payload). Only the payloads and
+///     their order are used.
 ///   - announcedSize: total JPEG size from PHOTO_START.
 ///   - validate: final sanity check on the rebuilt bytes.
 func rebuildPhotoDroppingDuplicateChunks(
     chunks: [(offset: Int, data: [UInt8])], announcedSize: Int,
     validate: (Data) -> Bool = jpegIsTerminated
 ) -> RepairedPhoto? {
-    guard !chunks.isEmpty else { return nil }
-    let total = chunks.reduce(0) { $0 + $1.data.count }
-    let excess = total - announcedSize
-    guard excess > 0 else { return nil }
+    let stream = chunks.flatMap { $0.data }
+    let excess = stream.count - announcedSize
+    guard excess > 0, excess * 2 <= stream.count else { return nil }
 
-    // Chunks identical to their predecessor are the only candidates for removal.
-    let candidates = chunks.indices.filter { $0 > 0 && chunks[$0].data == chunks[$0 - 1].data }
-    guard !candidates.isEmpty else { return nil }
-
-    // Exact-sum search over the candidates (there are almost always 1; cap the search at 12).
-    let pool = Array(candidates.prefix(12))
-    var chosen: [Int]?
-    for mask in 1..<(1 << pool.count) {
-        var sum = 0
-        var members: [Int] = []
-        for (bit, index) in pool.enumerated() where mask & (1 << bit) != 0 {
-            sum += chunks[index].data.count
-            members.append(index)
+    var repairs = Set<Data>()
+    var position = 0
+    while position + 2 * excess <= stream.count {
+        // elementsEqual stops at the first difference, so the scan is cheap on real image data.
+        if stream[position..<position + excess].elementsEqual(stream[position + excess..<position + 2 * excess]) {
+            var rebuilt = Data(capacity: announcedSize)
+            rebuilt.append(contentsOf: stream[0..<position])
+            rebuilt.append(contentsOf: stream[(position + excess)...])      // drop the first copy
+            if rebuilt.count == announcedSize, validate(rebuilt) { repairs.insert(rebuilt) }
         }
-        if sum == excess, chosen == nil || members.count < chosen!.count { chosen = members }
+        position += 1
     }
-    guard let drop = chosen else { return nil }
-
-    var rebuilt = Data(capacity: announcedSize)
-    for (index, chunk) in chunks.enumerated() where !drop.contains(index) { rebuilt.append(contentsOf: chunk.data) }
-    guard rebuilt.count == announcedSize, validate(rebuilt) else { return nil }
-    return RepairedPhoto(data: rebuilt, removedChunks: drop.count)
+    // Several positions can give the SAME bytes (a run of identical data): that is not ambiguity.
+    guard repairs.count == 1, let repaired = repairs.first else { return nil }
+    let typicalChunk = max(1, chunks.first?.data.count ?? excess)
+    return RepairedPhoto(data: repaired, removedChunks: max(1, excess / typicalChunk))
 }
 
 /// Result of `analyzeGestureMatrix`.
@@ -1092,6 +1090,19 @@ extension BleProbe {
         // (measured: no TAKE_PHOTO ack), so this is the only order a product can use, and it stops
         // the probe from depending on photos that happen to be stored on the glasses (an empty
         // storage made the previous version inconclusive). This creates one photo on the glasses.
+        // First put the glasses' clock right (spec §12.3, what the official app does on connect), so the
+        // file names — which are the glasses' clock — can be compared with the shot time. Measured
+        // before this: the clock was 40 minutes behind. E09_SYNC_CLOCK=0 skips it.
+        if ProcessInfo.processInfo.environment["E09_SYNC_CLOCK"] != "0" {
+            let now = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date())
+            let payload: [UInt8] = [UInt8((now.year ?? 2000) - 2000), UInt8(now.month ?? 1), UInt8(now.day ?? 1),
+                                    UInt8(now.hour ?? 0), UInt8(now.minute ?? 0), UInt8(now.second ?? 0)]
+            let ack = queryCommand(CMD_TIME, payload: payload, expect: CMD_TIME, timeout: 3)
+            report.set("clockSyncSent", true)
+            report.set("clockSyncAckSeconds", ack?.latency)
+            report.note("clock sync (TIME 0x59) sent; glasses \(ack == nil ? "did not acknowledge it" : "acknowledged it in \(String(format: "%.0f ms", (ack?.latency ?? 0) * 1000))")")
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
         let bleShot = captureBlePhotoTimed()
         let bleShotDate = Date()
         report.set("bleCaptureBeforeAp", bleShot.complete)
@@ -1169,6 +1180,8 @@ extension BleProbe {
             report.note(String(format: "newest file %@ is stamped %+.0f s from the BLE shot (glasses clock vs this Mac)", file.name, delta))
             if abs(delta) > 120 {
                 report.verdict(.warn, "the newest file is stamped \(Int(delta)) s away from the shot: either the glasses' clock is not synchronized (file names cannot be compared with phone time) or it is not the photo just taken; identify by listing before and after, or sync the clock")
+            } else {
+                report.note("the newest file is within \(Int(abs(delta))) s of the shot: with the clock synchronized, the newest file by timestamp identifies the photo just taken")
             }
         }
 
