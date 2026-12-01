@@ -90,8 +90,9 @@ public let CMD_APP_RECEIVE_WIFI_INFO: UInt8 = 0x25
 public let CMD_ACTION_SYNC: UInt8 = 0x45
 
 /// Clock synchronisation (spec §12.3): payload = [year-2000, month, day, hour, minute, second] in the
-/// phone's LOCAL time. The glasses' clock drifts or starts wrong (measured: 40 minutes behind), and it
-/// names the media files, so a driver should send this on connect.
+/// phone's LOCAL time. The glasses' clock names the media files, and the official app sends this command on
+/// every connection, so a driver should do the same. (On the one unit tested the clock was already correct;
+/// an earlier "40 minutes behind" note was a mistaken reading and has been withdrawn.)
 public let CMD_TIME: UInt8 = 0x59
 
 // Live preview (RTSP-over-WiFi, see REVERSE_ENGINEERING doc §9.6) — reuses the same
